@@ -1,0 +1,12 @@
+node_modules/
+bin/
+build/
+data/
+*.log
+/internal/webassets/dist/*
+!/internal/webassets/dist/.gitkeep
+/internal/pluginbundle/dist/*
+!/internal/pluginbundle/dist/.gitkeep
+go.work
+go.work.sum
+dist/

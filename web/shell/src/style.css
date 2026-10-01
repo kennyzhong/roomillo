@@ -1,0 +1,107 @@
+/* 设计 token（对齐 Diwan 参照：暖白/深色三态、圆角卡片、衬线 display）。
+   品牌色换成了游戏工具的冷色系，骨架一致。 */
+:root {
+  --bg: #faf9f5;
+  --panel: #ffffff;
+  --ink: #1c1917;
+  --muted: #78716c;
+  --line: #e7e5e4;
+  --brand: #0e7490;
+  --brand-ink: #ffffff;
+  --radius: 12px;
+  --sidebar-w: 240px;
+}
+[data-theme='dark'] {
+  --bg: #0c0a09;
+  --panel: #1c1917;
+  --ink: #f5f5f4;
+  --muted: #a8a29e;
+  --line: #292524;
+}
+* { box-sizing: border-box; }
+html, body, #app { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: Inter, 'Segoe UI', system-ui, sans-serif;
+  font-size: 14px;
+}
+.display { font-family: Georgia, 'Times New Roman', serif; font-weight: 600; }
+.muted { color: var(--muted); }
+.label {
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 20px 0 8px;
+}
+button { font: inherit; cursor: pointer; border: none; background: none; color: inherit; }
+
+/* ---- 布局 ---- */
+.nav {
+  width: var(--sidebar-w);
+  flex-shrink: 0;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  padding: 16px 12px;
+  gap: 4px;
+}
+.logo { font-size: 20px; padding: 4px 10px 16px; cursor: pointer; }
+.nav-item {
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 8px;
+  color: var(--ink);
+}
+.nav-item:hover { background: var(--bg); }
+.nav-item.active { background: var(--bg); color: var(--brand); font-weight: 600; }
+.nav .foot { margin-top: auto; }
+.themes { display: flex; gap: 4px; }
+.themes button {
+  flex: 1;
+  padding: 6px 0;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  text-transform: capitalize;
+}
+.themes button.active { border-color: var(--brand); color: var(--brand); }
+
+/* ---- Home ---- */
+.home { max-width: 960px; margin: 0 auto; padding: 40px 32px; }
+.home h1 { font-size: 40px; margin: 4px 0 8px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 14px; }
+.card {
+  text-align: left;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 18px;
+}
+.card:hover { border-color: var(--brand); }
+.card-name { font-weight: 600; }
+.card-sub { color: var(--muted); font-size: 12px; margin-top: 4px; }
+
+/* ---- AppHost / AppFrame ---- */
+.host { height: 100%; }
+.host-app { height: 100%; }
+.frame { position: relative; height: 100%; }
+.frame-iframe { width: 100%; height: 100%; border: none; display: block; background: var(--panel); }
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+  z-index: 1;
+}
+.overlay button {
+  padding: 8px 18px;
+  border-radius: 8px;
+  background: var(--brand);
+  color: var(--brand-ink);
+}

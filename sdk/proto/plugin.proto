@@ -1,0 +1,27 @@
+syntax = "proto3";
+
+// PC 端插件通道（hashicorp go-plugin 之上的业务协议，设计文档 9.2）。
+// 关键点：单条**常驻双向流**承载全部消息——避免高频小消息（yjs update）
+// 每条一次 unary 往返；gRPC 保证流内消息有序，兑现"广播顺序 = 插件应用顺序"。
+//
+// 传输层由 go-plugin 决定：Unix domain socket（Linux/macOS）或
+// Windows 命名管道——业务协议与传输无关，两端代码零平台分支。
+package plugin.v1;
+
+option go_package = "cloudillo-go/proto;pluginv1";
+
+service PluginChannel {
+  // 常驻 bidi stream：随插件连接建立，存活到插件关闭。
+  // 宿主方向推客户端上行消息，插件方向推广播数据/响应。
+  rpc Channel(stream Frame) returns (stream Frame);
+}
+
+message Frame {
+  // 多插件复用一个子进程时的路由键（对应信封 Envelope.Feature/Plugin）
+  string plugin = 1;
+  // 帧类型：INIT / SYNC_REQ / SYNC_RESP / UPDATE / BROADCAST / PING / PONG
+  string type = 2;
+  bytes payload = 3;   // 不透明二进制（如 yjs update），插件层解释
+  uint32 req_id = 4;   // 请求/响应关联
+  int32 err_code = 5;  // 与 types 的统一错误码同区间
+}

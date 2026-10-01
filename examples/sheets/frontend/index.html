@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <script>
+      window.__errs = [];
+      window.addEventListener('error', function (e) {
+        window.__errs.push(e.message + ' @ ' + (e.filename || '') + ':' + e.lineno);
+        document.title = 'ERR(' + window.__errs.length + ')';
+      });
+    </script>
+    <meta charset="UTF-8" />
+    <link rel="icon" href="data:," />
+    <title>表格</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>

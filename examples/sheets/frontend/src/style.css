@@ -1,0 +1,16 @@
+/* sheets 子应用样式基准：高度链（html→body→#root→flex）是 fortune-sheet
+   正常渲染的前提——容器高度为 0 时画布全黑、名称框 NaN。 */
+:root {
+  --bg: #ffffff;
+  --ink: #1c1917;
+  --muted: #78716c;
+}
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: Inter, 'Segoe UI', system-ui, sans-serif;
+  font-size: 14px;
+  overflow: hidden;
+}

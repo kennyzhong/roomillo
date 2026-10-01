@@ -1,0 +1,13 @@
+{
+  "name": "roomillo-frontend",
+  "private": true,
+  "workspaces": [
+    "web/shell",
+    "web/libs/*",
+    "plugins/*/frontend",
+    "examples/*/frontend"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present"
+  }
+}

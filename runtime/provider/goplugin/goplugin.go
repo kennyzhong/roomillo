@@ -1,0 +1,129 @@
+// Package goplugin：hashicorp go-plugin 形态的 Subprocess Provider。
+// 每个 Room 独立子进程实例（Recipe.NewPlugin 语义：实例随 Room 生命周期创建）；
+// 崩溃重启（rebind）由注入给插件包装层的 RemoteControl 承载，Room.Close →
+// remote.Close → ctl.Close 回收子进程。宿主对具体插件零感知：握手配置、
+// RPC stub、远程包装全部来自 Recipe（注册表驱动）。
+package goplugin
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+
+	"roomillo/sdk/spi"
+	"roomillo/sdk/types"
+
+	hclog "github.com/hashicorp/go-hclog"
+	"github.com/hashicorp/go-plugin"
+)
+
+type GoPlugin struct {
+	exeDir string // 子进程 exe 所在目录
+	mu     sync.Mutex
+	all    []*proc // 全部已启动子进程（宿主退出时统一回收）
+}
+
+type proc struct {
+	client *plugin.Client
+	raw    any // Dispense 结果（插件包定义的 RPC 客户端，满足其数据接口）
+	recipe spi.Recipe
+}
+
+func New(exeDir string) *GoPlugin {
+	if exeDir == "" {
+		exeDir = "."
+	}
+	return &GoPlugin{exeDir: exeDir}
+}
+
+// Instantiate 为每个调用（= 每个 Room）启动独立子进程。
+func (g *GoPlugin) Instantiate(name string) (types.Plugin, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p, err := g.launch(name)
+	if err != nil {
+		return nil, err
+	}
+	return p.recipe.NewRemote(p.raw, &control{g: g, name: name, p: p}), nil
+}
+
+// launch 启动一个全新子进程并完成握手。调用方须持 g.mu。
+func (g *GoPlugin) launch(name string) (*proc, error) {
+	r, ok := recipe(name)
+	if !ok {
+		return nil, fmt.Errorf("goplugin: unknown plugin %q", name)
+	}
+	exe := filepath.Join(g.exeDir, name+".exe")
+	if _, err := os.Stat(exe); err != nil {
+		return nil, fmt.Errorf("goplugin: 子进程缺失 %s（先构建插件 exe，见 plugins.lock exe= 项）: %w", exe, err)
+	}
+	cmd := exec.Command(exe)
+	hideWindow(cmd) // Windows：阻止子进程弹出控制台窗口（管道握手不受影响）
+	cfg := plugin.NewClient(&plugin.ClientConfig{
+		HandshakeConfig:  r.Handshake.(plugin.HandshakeConfig),
+		AllowedProtocols: []plugin.Protocol{plugin.ProtocolNetRPC},
+		Plugins:          map[string]plugin.Plugin{name: r.NewRPCStub().(plugin.Plugin)},
+		Cmd:              cmd,
+		Logger:           hclog.New(&hclog.LoggerOptions{Level: hclog.Error, Output: os.Stderr}),
+	})
+	rpcClient, err := cfg.Client()
+	if err != nil {
+		cfg.Kill()
+		return nil, fmt.Errorf("goplugin %q: 握手失败: %w", name, err)
+	}
+	raw, err := rpcClient.Dispense(name)
+	if err != nil {
+		cfg.Kill()
+		return nil, fmt.Errorf("goplugin %q: dispense 失败: %w", name, err)
+	}
+	p := &proc{client: cfg, raw: raw, recipe: r}
+	g.all = append(g.all, p)
+	return p, nil
+}
+
+func recipe(name string) (spi.Recipe, bool) {
+	for _, r := range spi.All() {
+		if r.PluginName == name {
+			return r, true
+		}
+	}
+	return spi.Recipe{}, false
+}
+
+// Close 杀掉全部子进程（宿主退出时调用）。
+func (g *GoPlugin) Close() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, p := range g.all {
+		p.client.Kill()
+	}
+	g.all = nil
+	return nil
+}
+
+// control 是 RemoteControl 的 per-launch 实现：Rebind 为本实例重拉子进程。
+type control struct {
+	g    *GoPlugin
+	name string
+	p    *proc
+}
+
+func (c *control) Exited() bool { return c.p.client.Exited() }
+
+func (c *control) Rebind() (any, error) {
+	c.g.mu.Lock()
+	defer c.g.mu.Unlock()
+	np, err := c.g.launch(c.name)
+	if err != nil {
+		return nil, err
+	}
+	c.p = np // 换绑：后续 Exited/Close 作用于新子进程
+	return np.raw, nil
+}
+
+func (c *control) Close() error {
+	c.p.client.Kill()
+	return nil
+}

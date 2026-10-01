@@ -1,0 +1,49 @@
+/* 子应用样式基准：跟随 shell 的 token（iframe 内读不到 shell 的 CSS 变量，
+   独立声明同一套值——正式版由 shell-client 注入或统一构建）。 */
+:root {
+  --bg: #faf9f5;
+  --panel: #ffffff;
+  --ink: #1c1917;
+  --muted: #78716c;
+  --line: #e7e5e4;
+  --brand: #0e7490;
+}
+[data-theme='dark'] {
+  --bg: #0c0a09;
+  --panel: #1c1917;
+  --ink: #f5f5f4;
+  --muted: #a8a29e;
+  --line: #292524;
+}
+* { box-sizing: border-box; }
+html, body, #app { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: Inter, 'Segoe UI', system-ui, sans-serif;
+  font-size: 14px;
+  padding: 16px;
+}
+button { font: inherit; cursor: pointer; }
+.box {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+  margin-bottom: 12px;
+}
+input {
+  font: inherit;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink);
+}
+.go {
+  padding: 8px 16px;
+  border-radius: 8px;
+  background: var(--brand);
+  color: #fff;
+  border: none;
+}

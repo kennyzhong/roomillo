@@ -1,0 +1,5 @@
+# plugins.lock — 发行插件清单（主干评审后提交；genregistry 与构建脚本的数据源）
+# 格式：<注册包 import 路径> [exe=<cmd 目录>]；exe 插件以 cmd 目录名去 -plugin 后缀命名
+roomillo/plugins/ui-template/backend
+# 示例：启用 sheets（Subprocess 形态，需先 make work 使 go.work 生效）
+# app/examples/sheets/feature exe=examples/sheets/cmd/sheets-plugin
