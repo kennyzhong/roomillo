@@ -1,35 +1,64 @@
 package sheets
 
-// 远程形态包装（Subprocess Provider 用）：把 dispense 得到的 RPC 客户端
-// 包成 types.Plugin + Core。崩溃 rebind 后换绑客户端并重试一次；
-// Close 终止子进程（Room 关停 → Plugin.Close → ctl.Close）。
+// 远程形态包装（Subprocess Provider 用）：把 Dispense 得到的泛化通道客户端
+// 包成 types.Plugin + Core。流会话与 INIT 握手在 Init 建立；崩溃 rebind 后
+// 重开会话并重跑握手；Close 终止子进程（Room 关停 → Plugin.Close → ctl.Close）。
 
 import (
+	pluginv1 "roomillo/sdk/proto"
+
 	"roomillo/sdk/spi"
 	"roomillo/sdk/types"
 )
 
 type remote struct {
-	core *RPCClient
+	raw  pluginv1.PluginChannelClient // Dispense 结果（泛化通道客户端）
+	core *StreamClient
 	ctl  spi.RemoteControl
 }
 
 // NewRemote 供 Recipe.NewRemote 装配（sheets 远程形态的唯一入口）。
 func NewRemote(raw any, ctl spi.RemoteControl) types.Plugin {
-	return &remote{core: raw.(*RPCClient), ctl: ctl}
+	return &remote{raw: raw.(pluginv1.PluginChannelClient), ctl: ctl}
 }
 
-func (r *remote) Name() string                   { return "sheets" }
-func (r *remote) Init(_ types.RoomContext) error { return nil }
-func (r *remote) Close() error                   { return r.ctl.Close() }
+func (r *remote) Name() string { return "sheets" }
 
-// rebind 崩溃重启并换绑客户端；成功返回 true。
+// Init 建立流会话并完成 INIT 握手（容器装配时调用一次）。
+func (r *remote) Init(_ types.RoomContext) error {
+	c, err := newStreamClient(r.raw)
+	if err != nil {
+		return err
+	}
+	if err := c.handshake(); err != nil {
+		return err
+	}
+	r.core = c
+	return nil
+}
+
+func (r *remote) Close() error {
+	if r.core != nil {
+		r.core.close()
+	}
+	return r.ctl.Close()
+}
+
+// rebind 崩溃重启并重开会话握手（状态随子进程清空——PoC 语义，见 main.go 注释）。
 func (r *remote) rebind() bool {
 	nd, err := r.ctl.Rebind()
 	if err != nil {
 		return false
 	}
-	r.core = nd.(*RPCClient)
+	r.raw = nd.(pluginv1.PluginChannelClient)
+	c, err := newStreamClient(r.raw)
+	if err != nil {
+		return false
+	}
+	if err := c.handshake(); err != nil {
+		return false
+	}
+	r.core = c
 	return true
 }
 

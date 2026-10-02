@@ -1,0 +1,143 @@
+# PLUGIN-GUIDE — 插件接入与集成指南（2026-10-02，以 diwansheets 实测为蓝本）
+
+> 本篇是**操作手册**：怎么写一个插件、怎么把它装配进主干、运行时链路是什么、坑在哪。
+> 结构规范以 `ARCHITECTURE.md` 为唯一真相；wire 契约以 `docs/cloudillo-reference/` 为准绳；
+> diwan 移植专项见 `docs/diwan-reference/08`。与本文冲突时以 ARCHITECTURE.md 为准并回改本文。
+
+---
+
+## 1. 心智模型：装配制（入口为什么会出现/消失）
+
+插件的**可见性由装配决定，不由代码存在决定**：
+
+```
+plugins.lock（或 -plugins 参数）
+   → cmd/genregistry 生成 internal/registry/gen_plugins.go（blank import 清单）
+      → 编译期把注册包编进 server/desktop 二进制
+         → 插件包 init() 执行 spi.Register(Recipe{...})
+            → /api/apps 列出 + /ws join type=... 可达（shell 侧入口自动出现）
+```
+
+- **没装配的插件 = 不存在**：代码在仓里、exe 在 bin/plugins 里，但 genregistry 清单里没有 → `/api/apps` 不列、join 报 `ErrCodeUnknownType`。这就是"入口消失"的原因——不是丢了，是上次装配没带它。
+- 三种装配输入（优先级从高到低）：`genregistry -plugins a,b,c` > `plugins.lock`（# 注释、每行一个 import 路径）> 默认仅 ui-template。
+- **提交默认版保裸 build**：lock 里只放仓内可解析的插件；需要外部 module（独立插件仓、examples）的装配属开发期，用 `-plugins` + go.work。
+- Type 全局唯一：重复 `spi.Register` 同 Type **构建期 panic**（`make probe` 提前暴露）。
+
+## 2. 插件形态（选型）
+
+| 形态 | 判据 | Recipe 字段 |
+|---|---|---|
+| 进程内（Local） | 轻量、无隔离需求 | 默认（`Subprocess:false`） |
+| 子进程（goplugin） | 崩溃隔离、每 Room 独立实例、自带重依赖（如 excelize） | `Subprocess:true` + `Handshake` + `NewRPCStub` + `NewRemote` |
+| 远端（Upstream） | 插件=别团队远端服务 | `Upstream` 非空（internal/proxy 留位，未落地） |
+
+子进程传输 = **单条 gRPC 常驻双向流**（`sdk/proto/plugin.proto`，Phase D 已落地）。
+并发契约：**流给有序（宿主 mailbox 串行→流内有序），单消费者给互斥（插件 recv loop 内联处理）**——
+插件数据状态不需要 mutex；三条纪律见 plugin.proto 头注释，违反任何一条锁就得回来。
+
+## 3. 子进程插件最小文件集（以 roomillo.plugin.diwansheets 为实例）
+
+```
+<插件仓>/
+├── go.mod                        # module roomillo/plugin/<name>；独立仓需 replace roomillo/sdk => ../app/sdk
+├── proto/<name>.proto            # 插件自有消息（proto 归插件，宿主零感知）；Op/Resp 用 oneof 分发
+├── <name>/
+│   ├── core.go                   # 数据逻辑唯一实现 + Core 接口 + 进程内 Plugin 包装
+│   ├── rpc.go                    # 通道契约（两边共用）：Handshake(v2) + opHandler(recv loop) +
+│   │                             #   ChannelPlugin(GRPCPlugin + NetRPCUnsupportedPlugin) + StreamClient(宿主 Core 代理)
+│   └── remote.go                 # NewRemote：Dispense 泛化客户端 → 会话 + INIT 握手 + rebind 重试
+├── feature/feature.go            # Feature：Envelope op 编排（宿主数据面）+ init() 里 spi.Register(Recipe)
+├── cmd/<name>-plugin/main.go     # 子进程 main：plugin.Serve{Plugins:{"<name>": GRPCPlugin}, GRPCServer: DefaultGRPCServer}
+└── frontend/                     # React18+TS strict（或 Vue3）；vite base:'/apps/<type>/' + shell-client
+```
+
+宿主侧**只有 Recipe**（注册表驱动）：goplugin 不认识任何具体插件；Feature 依赖 `Core` 接口，
+进程内实现与子进程代理可互换——这就是"宿主对插件零感知"。
+
+## 4. 运行时集成链路
+
+```
+浏览器 shell（Vue3，/）
+  └─ AppFrame: iframe /apps/<type>/  ←  postMessage 握手 init{props:{theme,identity}} ⇄ ready
+       └─ 子应用 connectShell() 取 identity
+            ├─ fetch /api/ws-config（desktop 模式换 wsBase+ticket；server 模式直连同源）
+            └─ WebSocket /ws（cookie 随行 = 升级前鉴权）
+                 └─ 首帧 {"feature":"container","op":"join","payload":{room,type}}
+                      → gate 校验 → RoomManager.GetOrCreate(room,type)
+                         → Provider.Instantiate（子进程形态：每 Room 独立 exe + gRPC 流 + INIT 握手）
+                         → Feature.Init（Requires 注入校验）→ mailbox actor 启动
+                      → 之后 Envelope{feature:<FeatureName>, op, reqId} 逐帧进出
+                         ├─ 请求→Feature.Handle（Actor 循环内，串行）→ reply(reqId) 或 errCode
+                         └─ Broadcast(FlagPush) 扇发给房间其他成员
+```
+
+- 身份：Room 面暂为 iframe props 回填进 payload（如 `by` 字段）；D1b 的 API 面由主干服务端注入 `X-Roomillo-Identity`。
+- 数据面分工：实时 op → Room 面（/ws Envelope JSON）；一次性大载荷（导入/导出/大快照）→ 插件 API 面
+  `POST /api/plugin/<type>/<id>`，载荷 `[2字节 type（大端）][protobuf]`（app/ARCHITECTURE.md §4.5，D1b 落地）。
+
+## 5. 落地步骤 checklist（全部实测过的命令）
+
+### 5.0 落点选择
+- **路线 A（推荐起步）**：`app/plugins/<name>/`（自包含 backend+frontend+go.mod）——npm workspace 直接收编前端。
+- **路线 B（完全脱离主干）**：独立仓 `roomillo.plugin.<name>/`（本文实例）——npm workspace 收编不了外部目录
+  （npm 根钉死在仓库根，ARCHITECTURE.md 决策 #12），前端独立 `npm install`，产物跨仓直写主干 webassets。
+
+### 5.1 Go 侧
+```bash
+# proto 生成（sdk 侧 + 插件侧同款）
+protoc -I proto --go_out=. --go_opt=module=<module路径> proto/<name>.proto
+
+# 独立仓：主干收编（make work 只扫 ./plugins，外部仓手动）
+cd app && go work init   # 首次
+go work use ../roomillo.plugin.<name>          # 外部仓
+go work use ./examples/<n>                     # 仓内独立 module 同理
+```
+
+### 5.2 前端（独立仓形态）
+```bash
+cd frontend && npm install && npm run build
+# vite: base:'/apps/<type>/'；outDir:'../../app/internal/webassets/dist/apps/<type>'（emptyOutDir:true）
+# shell-client: "@roomillo/shell-client": "file:../../app/web/libs/shell-client"
+#   （lib 的 package.json 必须有 "exports" 字段——rollup 对纯 "main": *.ts 不解析）
+```
+
+### 5.3 装配与验证（一条链跑通）
+```bash
+cd app
+go run ./cmd/genregistry -plugins "roomillo/plugins/ui-template/backend,roomillo/plugin/<name>/feature"
+go run ./cmd/registry-probe > build/recipes.json   # Type 冲突在此 panic = 构建失败
+go build -o bin/roomillo-server.exe ./cmd/server
+go build -C ../roomillo.plugin.<name>/cmd/<name>-plugin -o "E:/.../app/bin/plugins/<name>.exe" .
+./bin/roomillo-server.exe
+curl http://127.0.0.1:8090/api/apps                # 出现 <type> 即装配成功
+# 浏览器：登录 → 主页出现入口 → 打开 → 状态栏显示握手/join/快照链路
+```
+
+### 5.4 e2e 冒烟（照 e2e/sheets_smoke_test.go 抄）
+登录 → dialWS（带 cookie）→ join type=<name> → 一个 op 往返断言零 errCode。
+服务器未起自动 Skip；改了 gen 记得 `go test -count=1`（Go 会缓存 Skip 结果）。
+
+## 6. 构建流水线（make build = frontend + gen + probe + plugins + server + desktop）
+
+- `make gen` 用 lock；`make gen PLUGINS=a,b` 临时覆盖。
+- `make plugins` 按 lock 的 exe= 项编译子进程 exe → bin/plugins/（2026-10-02 已修 -C/-o 相对路径 bug：输出改 abspath）。
+- `make probe` 输出 build/recipes.json——**多团队 Type 冲突的构建期闸门**。
+- 提交纪律：gen_plugins.go 提交默认版（仅 ui-template）；装配清单的变更随需求评审进 lock。
+
+## 7. 常见坑（本次 D1 实测）
+
+1. **go-plugin v1.8.0 没有 GRPCPlugins 配置**：协议由"插件类型实现 GRPCPlugin + ServeConfig.GRPCServer 非空"自动选 gRPC；插件必须嵌入 `plugin.NetRPCUnsupportedPlugin` 才能同时满足 Plugin map 值类型。
+2. **Handshake ProtocolVersion 变协议必须升版本**（1→2），旧 exe 与新宿主握手期响亮失配，不会静默错行。
+3. **make work 只扫 ./plugins**：examples/* 和外部独立仓要手动 `go work use`，否则 trunk 编译报 "not in std"。
+4. **`go build -C dir -o 相对路径` 的 -o 相对 -C 后的目录**——跨目录输出一律用绝对路径。
+5. **genregistry 生成物是提交物**：改装配后如果不想进提交，记得还原默认版（`go run ./cmd/genregistry`）。
+6. **npm workspace 收编不了仓库根之外的目录**（决策 #12）：独立仓前端必须独立 install；file: 依赖目标必须存在 `exports` 字段（纯 `main: *.ts` rollup 解析失败）。
+7. **e2e 结果缓存**：Go test 会缓存 SKIP/PASS，改装配后用 `-count=1`。
+8. **8090 被旧进程占用**会连上老二进制（cookie 名都不对），重启前 `taskkill //F //IM roomillo-server.exe`。
+9. fortune-sheet 空表名称框显示 `A1:NaN`——装饰性怪癖（PoC 期已知），数据模型落地时处理。
+10. 子进程日志必须走 **stderr**（stdout 是 go-plugin 握手通道）。
+
+## 8. 待落地（D1b）
+
+插件 API 面（`/api/plugin/<type>/<id>`，[2字节 type][protobuf] 透明直通 + 插件内部 ApiRouter）——
+契约已定稿（app/ARCHITECTURE.md §4.5、diwan-reference/08 §3.10），sdk/channel 已预留帧分型。

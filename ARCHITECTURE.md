@@ -28,10 +28,11 @@ app/
 │   ├── registry/gen_plugins.go     #   ★ 构建生成的 blank-import 清单（提交默认版=ui-template，保裸 build）
 │   └── rules/rules.go              #   规则引擎占位（= 子进程插件，绝不进 Actor 循环）
 │
-├── sdk/                            # ★ 契约库 = 独立 module（module roomillo/sdk，零依赖）
+├── sdk/                            # ★ 契约库 = 独立 module（module roomillo/sdk；依赖 grpc+protobuf，见决策 #1 附注）
 │   ├── types/                      #   Envelope/Room/Subscriber/Plugin/Feature/Provider/RoomContext
 │   ├── spi/                        #   Recipe（含 Subprocess 契约）/Register/All/NewProvider/RemoteControl
-│   └── proto/plugin.proto          #   子进程 gRPC bidi 协议设计（Phase D）
+│   ├── proto/                      #   plugin.proto + pluginv1 生成物：子进程 gRPC bidi 协议（Phase D 已落地）
+│   └── channel/                    #   双向流两侧通用管道：宿主 Session（写泵+pending）与插件 Serve（recv loop=actor）
 │
 ├── runtime/                        # ★ 引擎库 = 独立 module（module roomillo/runtime；deps: websocket/go-plugin + sdk）
 │   ├── container/                  #   Room Actor + RoomManager + PluginServer + ContainerRoom（+可执行规格测试）
@@ -126,12 +127,38 @@ clone 主干 → git submodule add <插件仓> plugins/<name>/ → make work
 
 Subprocess 插件在 Recipe 中声明：`Subprocess: true` + `Handshake` + `NewRPCStub` + `NewRemote(raw, ctl RemoteControl)`——
 远程包装与崩溃 rebind 归插件包（只有它知道自己的数据接口），宿主对具体插件零感知。
+**操作手册**：添加/装配插件的步骤、集成链路与实测坑见 `PLUGIN-GUIDE.md`（入口可见性由装配决定）。
+
+## 4.5 插件 API 面（非 Room 请求-应答，proto 二进制直通；2026-10-02 用户定稿）
+
+每个插件可有两条数据面。**分工判据**：需要广播/串行写/Actor 内合并 → Room 面（`/ws` + Envelope JSON，
+现有语义不变）；一次性请求-应答、大载荷、无 fan-out（导入/导出/快照/元信息）→ **API 面**：
+
+- 路由：`POST /api/plugin/<type>/<id>`（type = Recipe.Type；id = 24 位 base62 文档 ID，Room 面与
+  API 面同 id 寻址）。主干统一会话鉴权（同 `/api`），身份由主干以 `X-Roomillo-Identity` 头服务端注入，
+  **禁止客户端自报身份**。id 留在路径上是承重设计：未来 file-scoped token（cloudillo 03 §5）在主干
+  按 id 做 scope 执法，无须解码 payload。
+- 载荷帧格式（用户定稿 2026-10-02）：请求/响应体 = **`[2 字节 type（大端 uint16）][protobuf 消息字节]`**。
+  type 是**唯一分发键**：插件 `ApiRouter` 按 type switch 分发、各 handler 据此 unmarshal 具体消息；
+  code↔message 对照表写在插件 proto 文件头（唯一注册处）；`0x0000` = `ApiError{err_code,msg}`（插件级
+  业务错误），`0xFFFF` 保留；响应帧回显请求 type。同一帧格式**原样**作为子进程流上 API_REQ/API_RESP 帧
+  的 payload——HTTP 体与流上字节完全一致，bridge 纯字节拷贝。主干对 type 与 payload 均不解释（透明二进制）。
+- proto 归插件仓所有，前端用 protoc 生成 TS（protobuf-es / ts-proto，首次落地时定）。
+- 错误：主干级（401/404 type 不存在/413/超时）走 §3.12 JSON 封套；插件级业务错误 = 帧内 ApiError。
+- 承载（用户更正 2026-10-02：**只有一条通道**）：复用 sdk/proto/plugin.proto 的**单条 gRPC 常驻双向流**
+  （Phase D）——Frame 增 `API_REQ/API_RESP` 分型与 `id` 通用字段，API 帧与 Room 帧同流复用，流内有序由
+  gRPC 保证；宿主 bridge 鉴权后按 id 定位（GetOrCreate）对应 Room 的子进程连接，把帧写入该流
+  （**不经 Room mailbox**），`req_id` 关联应答。API 写与并发 Room op 的状态一致性由插件内部保证
+  （router 把写结果并入自身串行循环）——宿主零感知。
+- 大小上限：默认 8MiB 量级（参考 diwan updatelog 帧上限），per-type 可调——首次落地（D1）时定稿。
+
+首次落地 = diwan spreadsheet 改造（diwan-reference/08 §3.10），落地后回填本节细节。
 
 ## 5. 决策记录（每条：选择 → 驱动 → 证据）
 
 | # | 决策 | 为什么 | 证据/约束 |
 |---|---|---|---|
-| 1 | 三库：sdk / runtime / trunk | 插件自包含 module 后若 require 主干则发布构建成 module 环；拆出后无环、tag=版本化，且插件可完全脱离主干（runtime 引擎可被 devhost 依赖） | 用户需求定稿；go:embed 约束同理 |
+| 1 | 三库：sdk / runtime / trunk | 插件自包含 module 后若 require 主干则发布构建成 module 环；拆出后无环、tag=版本化，且插件可完全脱离主干（runtime 引擎可被 devhost 依赖）。**附注（2026-10-02）**：sdk 允许 grpc+protobuf 直接依赖（proto 生成物 + sdk/channel 流管道）——go-plugin 本身已带 grpc，插件依赖图零增长 | 用户需求定稿；go:embed 约束同理 |
 | 2 | `internal/webassets` 单 embed 包 | go:embed 不能跨包目录（禁 ..）；双 main 各 embed 会双份漂移；bootstrap 收 fs.FS 参数保持引擎不感知 embed | go:embed 语言约束 |
 | 3 | `cmd/{server,desktop}` 分家；插件 main 归插件所有 | 模式即二进制（-desktop 参数与 mode_*.go 退役）；Subprocess 插件的 main 在插件 module 内独立编译 → 产出 plugins/ 目录 | 用户定稿；原型已绕过 wails CLI |
 | 4 | registry 由脚本生成（gen_plugins.go） | 插件集合本身动态（submodule 挂载/release 清单）；blank import 必须挂在两个 main 都引的包上；提交默认版保裸 build | 用户定稿：脚本生成 stub；Go 无 Windows 运行时 plugin |
@@ -143,6 +170,7 @@ Subprocess 插件在 Recipe 中声明：`Subprocess: true` + `Handshake` + `NewR
 | 10 | gate/room 规格测试内联桩配方 | 引擎 module 不得依赖 examples（internal 可见性与分层双向约束） | 分层纪律 |
 | 11 | e2e 冒烟先登录 + 走 127.0.0.1 | WS 升级前有鉴权（401）；Windows localhost 可能解析 [::1] 而服务器只绑 IPv4 | 迁移实测 |
 | 12 | web/ 收拢 + vite 产物直写/收集进 webassets | npm workspace glob 不可逃出根（plugins/*/frontend 钉死 npm 根在仓库根）；插件 dist 自包含 | npm workspaces 约束 |
+| 13 | 插件 API 面（§4.5）：POST /api/plugin/<type>/<id>，载荷 = 2 字节 type + protobuf 二进制透明转发，插件内部 router 按 type 分发；承载 = 单条 gRPC 常驻双向流复用（不新增通道）；与 Room 面（WS Envelope JSON）分工并存 | 用户定稿（2026-10-02）：非 Room 请求-应答（导入/导出/快照）不挤占 Room mailbox；主干须保持零插件感知；proto 归插件、前端生成 TS；新插件前端尽量 TS | cloudillo-reference/08 §7 已登记（对 3.12 JSON 封套的偏离）；首次落地 = diwan-reference/08 §3.10（D1/D1b） |
 
 ## 6. 未决项（不阻塞结构）
 

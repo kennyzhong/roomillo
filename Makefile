@@ -53,7 +53,7 @@ plugins:
 		exe=$${exe#exe=}; \
 		name=$$(basename $$exe); name=$${name%-plugin}; \
 		echo "building plugin exe: $$name <- $$exe"; \
-		$(GO) build -C $$exe -o ../../$(BIN_DIR)/plugins/$$name.exe ./... ; \
+		$(GO) build -C $$exe -o "$(abspath $(BIN_DIR)/plugins)/$$name.exe" ./... ; \
 	done
 
 build: frontend gen probe plugins server desktop

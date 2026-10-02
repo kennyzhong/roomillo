@@ -4,11 +4,20 @@ syntax = "proto3";
 // 关键点：单条**常驻双向流**承载全部消息——避免高频小消息（yjs update）
 // 每条一次 unary 往返；gRPC 保证流内消息有序，兑现"广播顺序 = 插件应用顺序"。
 //
+// 并发契约（D1 定稿 2026-10-02）：
+//   有序（本流保证）+ 互斥（插件侧 recv loop 单消费者内联处理）⇒ 插件数据状态
+//   不需要 mutex。三条纪律：
+//   1) 插件 recv loop = 唯一状态访问者（read → apply → reply 内联）；
+//   2) 重活（如 API 面导入导出）走 worker 纯计算，结果经 channel 回流 recv loop
+//      再触状态——禁止旁路 goroutine 直接碰状态；
+//   3) 每流单写泵：grpc-go 禁止同流并发 SendMsg，宿主侧全部帧经写泵发出，
+//      插件侧帧只从 recv loop 发出。
+//
 // 传输层由 go-plugin 决定：Unix domain socket（Linux/macOS）或
 // Windows 命名管道——业务协议与传输无关，两端代码零平台分支。
 package plugin.v1;
 
-option go_package = "cloudillo-go/proto;pluginv1";
+option go_package = "roomillo/sdk/proto;pluginv1";
 
 service PluginChannel {
   // 常驻 bidi stream：随插件连接建立，存活到插件关闭。
@@ -20,6 +29,8 @@ message Frame {
   // 多插件复用一个子进程时的路由键（对应信封 Envelope.Feature/Plugin）
   string plugin = 1;
   // 帧类型：INIT / SYNC_REQ / SYNC_RESP / UPDATE / BROADCAST / PING / PONG
+  // （D1b 预留：API_REQ / API_RESP，payload = [2字节 type][protobuf]，见
+  //   app/ARCHITECTURE.md §4.5）
   string type = 2;
   bytes payload = 3;   // 不透明二进制（如 yjs update），插件层解释
   uint32 req_id = 4;   // 请求/响应关联

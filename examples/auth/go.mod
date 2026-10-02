@@ -1,6 +1,6 @@
 module roomillo/examples/auth
 
-go 1.24
+go 1.25.0
 
 require roomillo/sdk v0.0.0
 

@@ -2,4 +2,6 @@
 // 重新生成：go run ./cmd/genregistry [-plugins a,b] [-lock plugins.lock]
 package registry
 
-import _ "roomillo/plugins/ui-template/backend"
+import (
+	_ "roomillo/plugins/ui-template/backend"
+)

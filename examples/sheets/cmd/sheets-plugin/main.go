@@ -23,11 +23,14 @@ func main() {
 		JSONFormat: true,
 	})
 
+	// go-plugin 按插件类型自动选协议：Plugins 里放 GRPCPlugin + 提供 GRPCServer
+	// ⇒ gRPC（单条常驻双向流）。日志走 stderr（stdout 是握手通道）。
 	plugin.Serve(&plugin.ServeConfig{
 		HandshakeConfig: sheets.Handshake,
 		Plugins: map[string]plugin.Plugin{
-			"sheets": sheets.NewRPCPlugin(sheets.NewCoreDefault()),
+			"sheets": sheets.NewChannelPlugin(sheets.NewCoreDefault()),
 		},
-		Logger: logger,
+		GRPCServer: plugin.DefaultGRPCServer,
+		Logger:     logger,
 	})
 }

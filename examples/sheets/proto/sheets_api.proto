@@ -1,0 +1,52 @@
+syntax = "proto3";
+
+// sheets 插件自有 API 消息（proto 归插件——宿主零感知）。
+// 线上位置：plugin.v1.Frame.payload；Frame.type = SYNC_REQ / SYNC_RESP，
+// req_id 关联（见 sdk/proto/plugin.proto 与 sdk/channel）。
+// Op/Resp 用 oneof 分发——插件侧 ApiRouter/帧分发的唯一入口，主干不解释 payload。
+package sheets.v1;
+
+option go_package = "roomillo/examples/sheets/proto;sheetsv1";
+
+message Cell {
+  string v = 1;
+  int64 ts = 2;
+  string by = 3;
+}
+
+message SetCellReq {
+  string book = 1;
+  string key = 2;  // "sheet:row:col"
+  string v = 3;
+  int64 ts = 4;
+  string by = 5;
+}
+message SetCellResp {
+  bool applied = 1;
+}
+
+message GetRegionReq {
+  string book = 1;
+  int32 sheet = 2;
+  int32 r0 = 3;
+  int32 c0 = 4;
+  int32 r1 = 5;
+  int32 c1 = 6;
+}
+message GetRegionResp {
+  map<string, Cell> cells = 1;
+}
+
+message Op {
+  oneof body {
+    SetCellReq set_cell = 1;
+    GetRegionReq get_region = 2;
+  }
+}
+
+message Resp {
+  oneof body {
+    SetCellResp set_cell = 1;
+    GetRegionResp get_region = 2;
+  }
+}

@@ -2,7 +2,8 @@
 // 每个 Room 独立子进程实例（Recipe.NewPlugin 语义：实例随 Room 生命周期创建）；
 // 崩溃重启（rebind）由注入给插件包装层的 RemoteControl 承载，Room.Close →
 // remote.Close → ctl.Close 回收子进程。宿主对具体插件零感知：握手配置、
-// RPC stub、远程包装全部来自 Recipe（注册表驱动）。
+// gRPC stub、远程包装全部来自 Recipe（注册表驱动）。
+// 传输 = Phase D 单条 gRPC 常驻双向流（sdk/proto/plugin.proto，并发契约见其头注释）。
 package goplugin
 
 import (
@@ -61,9 +62,12 @@ func (g *GoPlugin) launch(name string) (*proc, error) {
 	}
 	cmd := exec.Command(exe)
 	hideWindow(cmd) // Windows：阻止子进程弹出控制台窗口（管道握手不受影响）
+	// Phase D：单条 gRPC 常驻双向流（sdk/proto/plugin.proto）。NewRPCStub 返回
+	// 实现 plugin.GRPCPlugin 的插件（宿主仍零感知）；服务端协议由子进程握手宣告，
+	// 客户端在此只放行 gRPC。流会话由插件包装层经 sdk/channel 建立。
 	cfg := plugin.NewClient(&plugin.ClientConfig{
 		HandshakeConfig:  r.Handshake.(plugin.HandshakeConfig),
-		AllowedProtocols: []plugin.Protocol{plugin.ProtocolNetRPC},
+		AllowedProtocols: []plugin.Protocol{plugin.ProtocolGRPC},
 		Plugins:          map[string]plugin.Plugin{name: r.NewRPCStub().(plugin.Plugin)},
 		Cmd:              cmd,
 		Logger:           hclog.New(&hclog.LoggerOptions{Level: hclog.Error, Output: os.Stderr}),

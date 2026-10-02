@@ -116,7 +116,7 @@ func init() {
 		NewFeature:  func() types.Feature { return NewFeature() },
 		Subprocess:  true,
 		Handshake:   sheetsplugin.Handshake,
-		NewRPCStub:  func() any { return sheetsplugin.NewRPCPlugin(sheetsplugin.NewCoreDefault()) },
+		NewRPCStub:  func() any { return sheetsplugin.NewChannelPlugin(sheetsplugin.NewCoreDefault()) },
 		NewRemote:   sheetsplugin.NewRemote,
 	})
 }
