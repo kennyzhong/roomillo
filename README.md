@@ -2,7 +2,7 @@
 
 Room 框架（Actor + Plugin + Feature + Provider）+ 自研 iframe 微前端的 Vue3 shell。
 架构规范唯一真相：[ARCHITECTURE.md](ARCHITECTURE.md)（改结构前必读）。
-cloudillo 已验证语义参考：`../docs/cloudillo-reference/`。
+cloudillo 已验证语义参考：`../roomillo.doc/cloudillo-reference/`。
 
 ## 三库分层
 

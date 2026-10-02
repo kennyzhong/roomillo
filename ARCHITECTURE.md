@@ -2,7 +2,7 @@
 
 > 本文档是结构规范的**唯一真相**。需求输入：多团队 submodule 插件交付（且插件可完全脱离主干开发）、
 > PC(Wails)/server 双端单文件部署、go.work 开发流、internal 尽量收拢、nginx 降为可选边缘、
-> 沿用 cloudillo 已验证契约（docs/cloudillo-reference）。
+> 沿用 cloudillo 已验证契约（roomillo.doc/cloudillo-reference）。
 > 偏离本结构 = 偏离决策记录 §5，必须在 08-mapping §7 登记。
 > 迁移执行记录：MIGRATION-STATUS.md（全部完成，双端 exe + 双冒烟验证通过）。
 

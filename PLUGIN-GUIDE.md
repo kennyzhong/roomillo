@@ -1,8 +1,8 @@
 # PLUGIN-GUIDE — 插件接入与集成指南（2026-10-02，以 diwansheets 实测为蓝本）
 
 > 本篇是**操作手册**：怎么写一个插件、怎么把它装配进主干、运行时链路是什么、坑在哪。
-> 结构规范以 `ARCHITECTURE.md` 为唯一真相；wire 契约以 `docs/cloudillo-reference/` 为准绳；
-> diwan 移植专项见 `docs/diwan-reference/08`。与本文冲突时以 ARCHITECTURE.md 为准并回改本文。
+> 结构规范以 `ARCHITECTURE.md` 为唯一真相；wire 契约以 `roomillo.doc/cloudillo-reference/` 为准绳；
+> diwan 移植专项见 `roomillo.doc/diwan-reference/08`。与本文冲突时以 ARCHITECTURE.md 为准并回改本文。
 
 ---
 
