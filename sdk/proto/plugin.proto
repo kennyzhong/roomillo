@@ -29,10 +29,13 @@ message Frame {
   // 多插件复用一个子进程时的路由键（对应信封 Envelope.Feature/Plugin）
   string plugin = 1;
   // 帧类型：INIT / SYNC_REQ / SYNC_RESP / UPDATE / BROADCAST / PING / PONG
-  // （D1b 预留：API_REQ / API_RESP，payload = [2字节 type][protobuf]，见
-  //   app/ARCHITECTURE.md §4.5）
+  // D1b 落地：API_REQ / API_RESP（payload = [2字节 type][protobuf]，分发键在
+  //   payload 前缀，插件内部 ApiRouter 按 type 分发——app/ARCHITECTURE.md §4.5）
   string type = 2;
   bytes payload = 3;   // 不透明二进制（如 yjs update），插件层解释
   uint32 req_id = 4;   // 请求/响应关联
-  int32 err_code = 5;  // 与 types 的统一错误码同区间
+  int32 err_code = 5;  // 与 types 的统一错误码同区间；
+                       // API_RESP 专用约定：err_code = HTTP 状态码（0 = 200）
+  string id = 6;       // API_REQ 专用：文档 ID（24 位 base62，room id == doc id）
+  string identity = 7; // API_REQ 专用：主干服务端注入的身份（禁止客户端自报）
 }

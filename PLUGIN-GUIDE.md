@@ -137,7 +137,10 @@ curl http://127.0.0.1:8090/api/apps                # 出现 <type> 即装配成�
 9. fortune-sheet 空表名称框显示 `A1:NaN`——装饰性怪癖（PoC 期已知），数据模型落地时处理。
 10. 子进程日志必须走 **stderr**（stdout 是 go-plugin 握手通道）。
 
-## 8. 待落地（D1b）
+## 8. 插件 API 面（D1b 已落地，2026-10-03）
 
-插件 API 面（`/api/plugin/<type>/<id>`，[2字节 type][protobuf] 透明直通 + 插件内部 ApiRouter）——
-契约已定稿（app/ARCHITECTURE.md §4.5、diwan-reference/08 §3.10），sdk/channel 已预留帧分型。
+`POST /api/plugin/{type}/{id}` 已上线：cookie 鉴权 → 按 type 定位（GetOrCreate）Room 的插件实例 →
+`[2字节 type（大端）][protobuf]` 请求体经 gRPC 流透传到插件内部 ApiRouter → 应答体原样返回
+（HTTP 状态 = 插件回帧 err_code，0=200）。参考实现：roomillo.plugin.diwansheets 的 `api.go`
+（ApiRouter）+ `remote.go`（types.APIHandler）+ 前端 `src/room/apiProto.ts`（手写最小编解码——
+消息增多后建议切 protobuf-es 生成式）。契约全文：app/ARCHITECTURE.md §4.5。

@@ -33,6 +33,10 @@ type Options struct {
 	ExeDir string
 }
 
+// apiMaxBodyBytes 插件 API 面请求体上限（8MiB，量级参考 diwan updatelog 帧；
+// ARCHITECTURE.md §4.5：per-type 可调留给插件侧）。
+const apiMaxBodyBytes = 8 << 20
+
 // BuildHandler 组装全部路由。
 // static 是前端产物根（shell/、apps/<type>/ 两棵子树），由调用方提供。
 func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
@@ -82,6 +86,61 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(apps)
+	})
+
+	// 插件 API 面（D1b，app/ARCHITECTURE.md §4.5）：
+	//   POST /api/plugin/{type}/{id}，载荷 = [2字节 type][protobuf]，
+	//   主干只做 鉴权 → 定位 Room 的插件实例 → 字节透传（透明二进制）。
+	//   应答 HTTP 状态 = 插件回帧 err_code（0=200），body = 应答 payload 原样。
+	mux.HandleFunc("/api/plugin/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if _, ok := sessions.FromRequest(r); !ok {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		// 路径解析：/api/plugin/{type}/{id}（id 不含 /）
+		rest := strings.Trim(strings.TrimPrefix(path.Clean(r.URL.Path), "/api/plugin/"), "/")
+		seg := strings.SplitN(rest, "/", 2)
+		if len(seg) != 2 || seg[0] == "" || seg[1] == "" {
+			http.Error(w, "need /api/plugin/{type}/{id}", http.StatusBadRequest)
+			return
+		}
+		typeName, docID := seg[0], seg[1]
+
+		known := false
+		for _, rec := range spi.All() {
+			if rec.Type == typeName {
+				known = true
+				break
+			}
+		}
+		if !known {
+			http.Error(w, "unknown plugin type", http.StatusNotFound)
+			return
+		}
+
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, apiMaxBodyBytes))
+		if err != nil {
+			http.Error(w, "body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+
+		identity, _ := sessions.FromRequest(r)
+		code, resp, err := cs.Api(docID, typeName, identity, r.Context(), body)
+		if err != nil {
+			log.Error("plugin api bridge", "type", typeName, "id", docID, "err", err)
+			http.Error(w, "plugin api error", http.StatusBadGateway)
+			return
+		}
+		if code == 0 {
+			code = http.StatusOK
+		}
+		w.WriteHeader(int(code))
+		_, _ = w.Write(resp)
 	})
 
 	// 前端：shell（/）与插件（/apps/<type>/）。WebDir 为 shell 开发热更时替代。

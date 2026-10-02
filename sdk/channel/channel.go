@@ -23,6 +23,10 @@ const (
 	FrameBroadcast = "BROADCAST"
 	FramePing      = "PING"
 	FramePong      = "PONG"
+
+	// D1b 插件 API 面（payload = [2字节 type][protobuf]，见 ARCHITECTURE §4.5）。
+	FrameAPIReq  = "API_REQ"
+	FrameAPIResp = "API_RESP"
 )
 
 // sendBuf 写泵队列深度。Room Actor 串行调用下在途 ≤1；D1b API 面并发后
@@ -93,6 +97,20 @@ func (s *Session) Close() {
 	s.closeOne.Do(func() {
 		close(s.done)
 		_ = s.stream.CloseSend()
+	})
+}
+
+// ApiCall 插件 API 面往返（D1b）：把 [2字节 type][protobuf] 请求体作为
+// API_REQ 帧 payload 发送（id = 文档 ID，identity = 主干服务端注入的身份），
+// 返回 API_RESP 帧。业务状态在 resp.ErrCode（HTTP 状态码，0=200），
+// resp.Payload = [2字节 type][protobuf 应答]——本函数不解释内容（透明）。
+func (s *Session) ApiCall(ctx context.Context, plugin, id, identity string, body []byte) (*pluginv1.Frame, error) {
+	return s.Call(ctx, &pluginv1.Frame{
+		Plugin:   plugin,
+		Type:     FrameAPIReq,
+		Id:       id,
+		Identity: identity,
+		Payload:  body,
 	})
 }
 

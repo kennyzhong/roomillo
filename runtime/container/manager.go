@@ -1,6 +1,7 @@
 package container
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -166,4 +167,44 @@ func (m *RoomManager) Destroy(id string) error {
 	}
 	delete(m.rooms, id)
 	return r.Close()
+}
+
+// Api 插件 API 面的容器入口（D1b，app/ARCHITECTURE.md §4.5）：
+// 按 type 找 Recipe 组 RoomConfig → GetOrCreate（冷加载即建 Room——
+// API 访问催生 Room 是登记过的默认语义）→ 取插件实例断言 types.APIHandler
+// 并调用。roomID = doc id（room id == doc id 约定）。
+// 并发安全：子进程实现经流会话串行；进程内实现的自洽责任在插件（types.APIHandler 注释）。
+func (m *RoomManager) Api(roomID, typeName, identity string, ctx context.Context, body []byte) (int32, []byte, error) {
+	var recipe *spi.Recipe
+	for _, rec := range spi.All() {
+		if rec.Type == typeName {
+			r := rec
+			recipe = &r
+			break
+		}
+	}
+	if recipe == nil {
+		return 0, nil, fmt.Errorf("container: unknown plugin type %q", typeName)
+	}
+	roomIface, err := m.GetOrCreate(RoomConfig{
+		ID:       roomID,
+		Plugins:  []PluginConfig{{Name: recipe.PluginName}},
+		Features: []string{recipe.FeatureName},
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	room, ok := roomIface.(*room)
+	if !ok {
+		return 0, nil, fmt.Errorf("container: room %q is not *room", roomID)
+	}
+	p, ok := room.plugins[recipe.PluginName]
+	if !ok {
+		return 0, nil, fmt.Errorf("container: room %q missing plugin %q", roomID, recipe.PluginName)
+	}
+	h, ok := p.(types.APIHandler)
+	if !ok {
+		return 0, nil, fmt.Errorf("plugin %q does not implement types.APIHandler", recipe.PluginName)
+	}
+	return h.Api(ctx, roomID, identity, body)
 }

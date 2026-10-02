@@ -1,6 +1,7 @@
 package container
 
 import (
+	"context"
 	"log/slog"
 
 	"roomillo/sdk/types"
@@ -28,6 +29,11 @@ func (c *ContainerRoom) GetOrCreate(cfg RoomConfig) (types.Room, error) {
 
 func (c *ContainerRoom) Get(id string) (types.Room, bool) {
 	return c.Rooms.Get(id)
+}
+
+// Api 插件 API 面容器入口（D1b）——透传给 RoomManager，语义见其注释。
+func (c *ContainerRoom) Api(roomID, typeName, identity string, ctx context.Context, body []byte) (int32, []byte, error) {
+	return c.Rooms.Api(roomID, typeName, identity, ctx, body)
 }
 
 func (c *ContainerRoom) Destroy(id string) error {
