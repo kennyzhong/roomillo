@@ -4,3 +4,4 @@ roomillo/plugins/ui-template/backend
 # 开发期装配示例（需先 make work 收编对应 module；入口随装配出现/消失——见 PLUGIN-GUIDE.md）：
 # roomillo/examples/sheets/feature exe=examples/sheets/cmd/sheets-plugin
 # roomillo/plugin/diwansheets/feature exe=../roomillo.plugin.diwansheets/cmd/diwansheets-plugin
+# roomillo/examples/realtime/feature（rtdb：Firebase 风格路径 JSON 树，进程内插件，无需 exe）
