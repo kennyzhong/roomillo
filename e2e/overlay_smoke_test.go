@@ -44,11 +44,11 @@ func TestOverlaySmoke(t *testing.T) {
 	})
 
 	// B 收 ov_set 回执；A 收 ov_change 推送（顺序不定）
-	mB := rtRead(t, wsB)
+	mB := envRead(t, wsB)
 	if code, _ := mB["errCode"].(float64); code != 0 {
 		t.Fatalf("ov_set 失败: %v", mB)
 	}
-	mA := rtRead(t, wsA)
+	mA := envRead(t, wsA)
 	if op, _ := mA["op"].(string); op != "ov_change" {
 		t.Fatalf("观察者应收到 ov_change，got %v", mA)
 	}
@@ -62,7 +62,7 @@ func TestOverlaySmoke(t *testing.T) {
 		"v": 1, "flags": 1, "feature": "diwansheets", "op": "get_snapshot", "reqId": 2,
 		"payload": map[string]any{"book": "smoke-ov"},
 	})
-	mSnap := rtRead(t, wsB)
+	mSnap := envRead(t, wsB)
 	if code, _ := mSnap["errCode"].(float64); code != 0 {
 		t.Fatalf("get_snapshot 失败: %v", mSnap)
 	}
@@ -84,11 +84,11 @@ func TestOverlaySmoke(t *testing.T) {
 		"v": 1, "flags": 1, "feature": "diwansheets", "op": "ov_remove", "reqId": 3,
 		"payload": map[string]any{"kind": "chart", "key": "cht_test1"},
 	})
-	mB = rtRead(t, wsB) // ov_remove 回执
+	mB = envRead(t, wsB) // ov_remove 回执
 	if code, _ := mB["errCode"].(float64); code != 0 {
 		t.Fatalf("ov_remove 失败: %v", mB)
 	}
-	mA = rtRead(t, wsA)
+	mA = envRead(t, wsA)
 	push, _ = mA["payload"].(map[string]any)
 	if op, _ := mA["op"].(string); op != "ov_change" || push["item"] != nil {
 		t.Fatalf("观察者应收到 ov_change 删除推送（item=null），got %v", mA)

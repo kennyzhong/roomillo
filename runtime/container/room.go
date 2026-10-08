@@ -43,6 +43,15 @@ type room struct {
 	plugins  map[string]types.Plugin
 	features map[string]types.Feature
 	log      *slog.Logger
+
+	// 空闲回收（ARCHITECTURE.md §6.2，cloudillo 对应：实例上限 + 逐出）：
+	// 最后一个成员离开后起宽限计时（Manager 注入 grace 与销毁回调）；宽限期内
+	// 有人 join 则取消。计时器经 mailbox（msgTick）触发——回收动作仍在 Actor
+	// 循环内执行，"Room 是唯一写作者"不变。
+	idleGrace      time.Duration
+	onIdleTimeout  func(roomID string) // Manager 注入；在 Actor 循环内调用
+	idleTimerC     <-chan time.Time    // nil = 无待触发计时
+	idleTimerStop  chan struct{}       // 非 nil = 有待取消的计时器
 }
 
 func newRoom(id string, mailboxSize int, log *slog.Logger) *room {
@@ -143,15 +152,24 @@ func (r *room) handle(m message) {
 	switch m.kind {
 	case msgJoin:
 		r.members[m.sub.ID()] = m.sub
+		r.cancelIdleTimer()
 		r.log.Info("member joined", "member", m.sub.ID(), "total", len(r.members))
 	case msgLeave:
 		if sub, ok := r.members[m.from]; ok {
 			delete(r.members, m.from)
 			_ = sub.Close()
 			r.log.Info("member left", "member", m.from, "total", len(r.members))
+			if len(r.members) == 0 {
+				r.armIdleTimer()
+			}
 		}
 	case msgTick:
 		m.fn()
+		if m.fn != nil && r.idleTimerC != nil {
+			// 由 armIdleTimer 装入的回调已把 idleTimerC 置位——回调执行后清理状态
+			r.idleTimerC = nil
+			r.idleTimerStop = nil
+		}
 	case msgEnvelope:
 		r.dispatch(m)
 	}
@@ -206,6 +224,62 @@ func (r *room) replyErr(from string, req types.Envelope, code int, msg string) {
 		ErrCode: code,
 		Payload: []byte(msg),
 	})
+}
+
+// armIdleTimer 最后一名成员离开后起宽限计时（Actor 循环内调用）。
+// 计时到点经 mailbox 回流（并发契约：销毁动作在 Actor 循环内执行）。
+func (r *room) armIdleTimer() {
+	if r.idleGrace <= 0 || r.onIdleTimeout == nil {
+		return // 未启用回收（PoC 配置）——Room 常驻
+	}
+	r.cancelIdleTimer()
+	stop := make(chan struct{})
+	r.idleTimerStop = stop
+	timer := time.NewTimer(r.idleGrace)
+	go func() {
+		select {
+		case <-timer.C:
+			// 回流 mailbox；若此时已 quit，投递失败即放弃（Room 在关闭中）
+			r.submitTick(func() {
+				if len(r.members) == 0 {
+					r.log.Info("room idle timeout, self-destroying")
+					r.onIdleTimeout(r.id)
+				}
+			})
+		case <-stop:
+			timer.Stop()
+		}
+	}()
+}
+
+func (r *room) cancelIdleTimer() {
+	if r.idleTimerStop != nil {
+		close(r.idleTimerStop)
+		r.idleTimerStop = nil
+	}
+}
+
+// submitTick 非阻塞投递定时回调（mailbox 满时放弃——回收不致命，下次触发再来）。
+func (r *room) submitTick(fn func()) {
+	select {
+	case r.mailbox <- message{kind: msgTick, fn: fn}:
+	default:
+	}
+}
+
+// Quit 请求 Actor 退出（不等待）。供 idle 回调在 Actor 循环内调用——
+// Close 的同步等待在 Actor 循环内会自等待死锁。
+func (r *room) Quit() error {
+	if r.closed.Swap(true) {
+		return nil
+	}
+	close(r.quit)
+	return nil
+}
+
+// WaitDone 阻塞至 Actor 退出（shutdown 完成）。
+func (r *room) WaitDone() {
+	<-r.done
 }
 
 // shutdown 顺序对齐设计文档 10.3：Feature → Plugin → Subscriber。

@@ -10,3 +10,4 @@ data/
 go.work
 go.work.sum
 dist/
+/rtdb.db

@@ -177,7 +177,7 @@ Subprocess 插件在 Recipe 中声明：`Subprocess: true` + `Handshake` + `NewR
 | # | 项 | 落点 |
 |---|---|---|
 | 1 | AppFrame iframe 无 sandbox（P0）——需配套 scoped token，与凭证改造同批 | web/shell + runtime/auth（cloudillo 03 §5） |
-| 2 | Room 空闲回收（cloudillo：上限 100 实例 + 1h 逐出） | runtime/core scheduler |
+| 2 | ~~Room 空闲回收~~ **已落地（2026-10-07）**：最后一名成员离开 10 分钟后 Room 自毁（`Manager.SetIdleGrace` + `room.armIdleTimer`，计时经 mailbox 回流保持 Actor 串行；子进程插件随 Plugin.Close 退出）。云对齐：cloudillo 为上限 100 + 1h 逐出，我们取逐出思想、宽限缩短为 GM 工具场景；实例上限未做（单机 PoC 无压力） | runtime/container（已实现） |
 | 3 | Feature 能力边界：Init 传全量 plugins map，注释承诺只给 Requires（P1 小改） | runtime/container/manager.go:103 |
 | 4 | token 体系升级（file-scoped token / TTL / 一次性票据 / 80% 续期） | runtime/auth（cloudillo 03） |
 | 5 | per-user 全局通知通道（bus 等价物） | 08 §3.5 已登记 |

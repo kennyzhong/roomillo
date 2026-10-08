@@ -26,7 +26,21 @@ type Envelope struct {
 	// 不做 base64——这是"JSON 信封可读"承诺的一部分）；二进制帧形态下才是不透明字节。
 	// 容器对内容零知识。
 	Payload json.RawMessage `json:"payload,omitempty"`
+	// Ctype 声明 Payload 的编码方式（D3+，2026-10-04）：宿主/gate 零解释——
+	// 解包语义归收发双方（按 feature/op 的契约）。缺省 0 = JSON 值。
+	// 典型用法：插件自定义二进制协议（如 protobuf）经 JSON 线传输时，
+	// payload = base64(二进制)（CtypeProtobufB64）或 protojson（CtypeProtoJSON，
+	// 无 base64 开销，.proto 仍是单一契约源）。子进程流透传时由插件内层
+	// 协议携带（pluginv1.Frame.payload 不透明）。
+	Ctype int `json:"ctype,omitempty"`
 }
+
+// Ctype 常量：Payload 的编码方式声明。
+const (
+	CtypeJSON         = 0 // JSON 值（缺省，字段省略）
+	CtypeProtoJSON    = 1 // protobuf 的 protojson 编码（.proto 契约源，无 base64）
+	CtypeProtobufB64  = 2 // base64(protobuf 二进制)
+)
 
 // MarshalJSON 保证整封永远是合法 JSON：Payload 已是合法 JSON 值则原样输出，
 // 否则（如纯文本错误消息）按 JSON 字符串编码。
@@ -47,6 +61,7 @@ func (e Envelope) MarshalJSON() ([]byte, error) {
 		Op:      e.Op,
 		ReqID:   e.ReqID,
 		ErrCode: e.ErrCode,
+		Ctype:   e.Ctype,
 		Payload: payload,
 	})
 }

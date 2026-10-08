@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"roomillo/sdk/spi"
 	"roomillo/sdk/types"
@@ -27,9 +28,11 @@ type RoomConfig struct {
 // PluginServer 管插件与 Feature 的注入（设计文档 8.2）。
 // 持有 Provider，通过 Provider 创建插件实例——运行位置对这里透明。
 type PluginServer struct {
-	provider types.Provider
-	features map[string]types.FeatureFactory
-	log      *slog.Logger
+	provider  types.Provider
+	features  map[string]types.FeatureFactory
+	log       *slog.Logger
+	idleGrace time.Duration              // 0 = 常驻（PoC 兼容）
+	onDestroy func(roomID string)        // Manager 注入的销毁回调
 }
 
 func NewPluginServer(provider types.Provider, log *slog.Logger) *PluginServer {
@@ -108,16 +111,27 @@ func (ps *PluginServer) newRoom(cfg RoomConfig) (*room, error) {
 		r.features[f.Name()] = f
 	}
 
+	if ps.idleGrace > 0 && ps.onDestroy != nil {
+		r.idleGrace = ps.idleGrace
+		r.onIdleTimeout = ps.onDestroy
+	}
 	go r.run()
 	return r, nil
 }
 
+// setIdlePolicy 注入空闲回收参数与自毁回调（RoomManager 专属装配钩子）。
+func (ps *PluginServer) setIdlePolicy(grace time.Duration, onDestroy func(roomID string)) {
+	ps.idleGrace = grace
+	ps.onDestroy = onDestroy
+}
+
 // RoomManager 管 Room 的生命周期（设计文档 8.1）。
 type RoomManager struct {
-	mu    sync.RWMutex
-	rooms map[string]types.Room
-	ps    *PluginServer
-	log   *slog.Logger
+	mu         sync.RWMutex
+	rooms      map[string]types.Room
+	ps         *PluginServer
+	log        *slog.Logger
+	idleGrace  time.Duration // 空闲回收宽限期（0 = 常驻，PoC 兼容）
 }
 
 func NewManager(ps *PluginServer, log *slog.Logger) *RoomManager {
@@ -125,6 +139,15 @@ func NewManager(ps *PluginServer, log *slog.Logger) *RoomManager {
 		log = slog.Default()
 	}
 	return &RoomManager{rooms: map[string]types.Room{}, ps: ps, log: log}
+}
+
+// SetIdleGrace 启用空闲回收：最后一个成员离开 roomID 后宽限 grace 仍无人加入
+// 则自毁（Feature → Plugin.Close → 子进程退出）。cloudillo 对应语义：实例上限
+// + 1h 逐出（ARCHITECTURE.md §6.2）。须在首次 GetOrCreate 前调用。
+func (m *RoomManager) SetIdleGrace(grace time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.idleGrace = grace
 }
 
 // GetOrCreate 双重检查避免重复创建。
@@ -140,6 +163,33 @@ func (m *RoomManager) GetOrCreate(cfg RoomConfig) (types.Room, error) {
 	defer m.mu.Unlock()
 	if r, ok := m.rooms[cfg.ID]; ok {
 		return r, nil
+	}
+	// 空闲回收装配必须在 newRoom 之前——newRoom 启动 Actor 前读取策略
+	if m.idleGrace > 0 {
+		m.ps.setIdlePolicy(m.idleGrace, func(roomID string) {
+			// 在目标 Room 的 Actor 循环（idle 计时回调）内被调。
+			// ⚠ 不能在这里同步 Close()——Close 等 done，而 done 由当前
+			// Actor 循环退出才关闭 = 自等待死锁。摘除 + 投递 quit 后，
+			// 由独立 goroutine 等待收尾并打日志。
+			m.mu.Lock()
+			target, ok := m.rooms[roomID]
+			if ok {
+				delete(m.rooms, roomID)
+			}
+			m.mu.Unlock()
+			if qr, ok := target.(interface {
+				Quit() error
+				WaitDone()
+			}); ok {
+				_ = qr.Quit()
+				go func() {
+					qr.WaitDone()
+					m.log.Info("idle room destroyed", "room", roomID)
+				}()
+			} else {
+				_ = target.Close() // 兜底：无 Quit 能力的 Room（未来实现）
+			}
+		})
 	}
 	room, err := m.ps.newRoom(cfg)
 	if err != nil {

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"time"
 
 	"roomillo/runtime/auth"
 	"roomillo/runtime/container"
@@ -41,6 +42,9 @@ const apiMaxBodyBytes = 8 << 20
 // static 是前端产物根（shell/、apps/<type>/ 两棵子树），由调用方提供。
 func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 	cs := container.NewContainerRoom(buildProvider(opts.ExeDir), log)
+	// 空闲回收（ARCHITECTURE.md §6.2 落地）：最后一名成员离开 10 分钟后自毁。
+	// 子进程插件随 Plugin.Close 退出——进程不再累积。
+	cs.Rooms.SetIdleGrace(10 * time.Minute)
 
 	// 会话认证（系统能力）：HTTP 端点 + gate WS 升级校验
 	sessions := auth.New(auth.NewMemoryStore())
