@@ -81,6 +81,7 @@
 | D19 | **微信小程序式集中授权**：manifest 增 `permissions` 声明（identity 粒度 / network 出口白名单 / storage / jobs），安装向导"权限节"逐项展示并确认；执法点分层——L1 声明+展示（本期）、L2 宿主可执法处强执法（反代出口白名单、identity 注入分级，本期）、L3 subprocess 出站强隔离（**宿主层不可行**，后置 OS/容器层——微信有 OS 级沙箱我们没有） | 用户定调"外在连接需要集中授权（微信小应用模式）"；诚实边界：PoC 信任模型下 subprocess 是全功能进程，宿主只能声明审计不能断网 | §11.3 信任头不可绕过原则 |
 | D20 | **身份源可插拔（落点在 auth 装配点，不做 Room 插件）；LDAP 仅做客户端**——`Verify(user, cred)` 对目录 bind 验证即完成登录授权，**不同步目录、不建用户库、不做组映射**（显示名/组后置按需）；server 形态（多人容器）登录必须过 LDAP，PC 形态默认自输入用户名（现状）、可配置改用 LDAP；登录端点扩展密码字段；反代身份注入按 permissions.identity 分级（id / profile） | 用户 2026-10-09 收窄定调"我们只是 LDAP 的客户端"；**登录先于任何 Room**，LDAP 放 Room 插件体系在生命周期上不成立——auth 装配点可替换 provider（对外叙述仍是"身份源插件"） | runtime/auth SessionStore 接口既有缝 |
 | D21 | **proxy 观测分层**：ERROR/不可达 → Console 总线常驻（进 ring）；**全量访问日志默认关**，管理页"上游访问日志"开关（本机偏好）打开后经 SSE 活跃订阅直推（不进 ring，防刷爆）；管理页 upstream 行加健康视图（计数器/最近错误） | 用户定调"代理信息设置里开 debug 或单独选项、输出到 Console、要有管理查看页"；访问日志是高频流，ring 只留错误才能保诊断价值 | PLUGIN-CONSOLE-DESIGN §4.4 ring 策略 |
+| D22 | **存量应用两 main 布局为受支持标准形态**：核心 internal/ 零 sdk 依赖 + 壳（cmd/plugin + adapter）sdk-coupled——"插件是个壳"指 cmd/plugin 层；F3/F2/F4 三路径按改造量选型；壳内不共享状态（核心内部并发是黑盒） | 用户 2026-10-09 git 管理发现"插件不能独立于插件系统开发"；容器只是承载方式之一，存量 go backend + vue/react 必须能低代价融入；壳依赖 sdk 不可避免（它就是协议适配层） | §13；PORTING-NOTES 三分类策略 |
 
 ## 5. 插件包格式 v1
 
@@ -175,7 +176,7 @@ UserCacheDir()/roomillo/
 
 | 片 | 内容 | 验收 |
 |---|---|---|
-| P1 契约层（sdk） | plugin.json manifest 类型与严格解析（含 `backend` 枚举）+ 无 manifest 自动生成器（id/名称规则，§5.4）；`sdk/dynamic`：插件侧通用 kit（Envelope 透传 recv loop + INIT 握手 + API Router 样板）；`spi.RegisterDynamic/Unregister`（error 语义）；`Recipe.ExePath` | 单测：manifest 校验矩阵全绿（三档 backend × 有无 www/exe）；spi 冲突返回 error |
+| P1 契约层（sdk） | plugin.json manifest 类型与严格解析（含 `backend` 枚举）+ 无 manifest 自动生成器（id/名称规则，§5.4）；`sdk/dynamic`：插件侧通用 kit（Envelope 透传 recv loop + INIT 握手 + API Router 样板）；`spi.RegisterDynamic/Unregister`（error 语义）；`Recipe.ExePath`；**适配器模式样例（§13/D22）：core sdk-free 的最小 legacy app（cmd/server + cmd/plugin 两 main）经动态安装跑通 echo 与事件推送** | 单测：manifest 校验矩阵全绿（三档 backend × 有无 www/exe）；spi 冲突返回 error；适配器样例全链路绿 |
 | P2 引擎层（runtime） | bootstrap：Options 增 `DynamicDir`/`EnableDynamicInstall`/上传上限；providerRouter 与 **gate recipes 即时查**（去快照）；gate 加 backend:none 跳过守卫；goplugin 支持 ExePath；内置引擎绑定 wiring（D12：PluginName/FeatureName 指向 builtin 注册名）；apps overlay FS；container `ActiveByType` | 手工放置一个合法 installed/<type>/ → 免重启 join 往返成功；backend:none 的 type join 被拒但 /api/apps 列出；backend=innerdb 的纯前端包 join 后 set/get/sync 可用 |
 | P3 安装面（trunk internal） | `internal/plugininstall`：staging/解压/zip-slip/上限/原子落位/启动扫描隔离；**无 manifest 纯前端分支**（探测/生成/警告）；gate 管理端点五条（§6）+ 封套 | curl 全流程：install → /api/apps 出现 → join/echo → uninstall 409（活跃）→ 空闲后卸载成功；拖一个 vite dist zip（无 manifest）→ 向导生成 manifest → /apps/<id>/ 打开 |
 | P4 管理页（web/shell） | shell 内置"插件管理"页：来源分组列表（builtin 不可卸载标灰）、安装（拖拽 zip）、卸载/更新（活跃 Room 提示） | 浏览器全链路：上传 zip → 主页入口出现 → 打开 iframe 正常 |
@@ -345,3 +346,85 @@ manifest v1 增 `permissions`：
   诊断缓冲）。
 - **查看页**：不新增独立页面——管理页 upstream 行内嵌健康视图：健康灯（最近探测）、
   请求数/错误数计数器（内存）、最近错误展开（最近 20 条）+ `[Console]` 跳转预过滤。
+
+## 13. 存量 Go 应用适配：两 main 布局与适配器壳（2026-10-09 增补，D22）
+
+> 用户发现（git 管理时）：各插件**不能独立于插件系统开发**。判定：核心可以 sdk-free，
+> 壳必然 sdk-coupled（壳就是协议适配层）——把"存量 go backend + vue/react frontend
+> 轻松融入"定为受支持的仓库标准形态。
+
+### 13.1 判定：容器只是一种方式，壳是适配层
+
+- **核心（internal/）零 sdk 依赖**：业务逻辑、存储、自有并发（HTTP handler、连接池、
+  缓存）全部保持传统 Go 后端写法。
+- **插件仓 go.mod 置于 backend/**（2026-10-09 定，两端对称独立开发：backend 自带
+  go.mod、frontend 自带 package.json，仓根只是项目容器）；module 路径不含 backend
+  段（module 根 = backend/，包在 module 根下）；`go.work use 仓/backend`；`replace
+  roomillo/sdk => ../../app/sdk`；Go 构建在 backend/ 目录跑。单样例仓 package 直接
+  在 backend/，多样例仓 backend/<样例>/ 子包（example_innerdb 即此形态）。
+- **壳（cmd/plugin/main.go + adapter/）依赖 sdk**：按插件接口 init（types.Plugin/
+  Feature 的适配器）、经单条 gRPC 流暴露服务（plugin.Serve + sdk/dynamic kit）。
+  壳依赖 sdk 不可避免——它存在的意义就是把核心翻译成宿主协议。
+- **两 main 同仓**：`cmd/server/main.go` = 存量启动模式（init/start 自己的端口与
+  生命周期，独立运行/独立部署）；`cmd/plugin/main.go` = roomillo 壳。同一份核心，
+  两种启动，git 上完全独立开发。
+
+### 13.2 标准布局与三条融入路径（按改造量）
+
+```
+legacy-app/（完全独立仓，git 自管）
+├── cmd/server/main.go   # 存量启动（自己的一切）
+├── cmd/plugin/main.go   # 壳：plugin.Serve + 适配器注册
+├── adapter/             # Envelope op → core 服务调用；core 事件 → 推送帧
+├── internal/            # 业务核心 —— 零 sdk 依赖
+└── web/ → www/          # Vue/React build 产物
+```
+
+| 路径 | 改造量 | 获得 | 代价 |
+|---|---|---|---|
+| **F3 纯壳代理**（manifest-only） | **零**（连壳都不写） | 入口/门禁/Console 观测/身份注入 | 独立部署；无协作底座；无单文件分发 |
+| **F2 动态子进程 + 壳** | 写一个壳（adapter 翻译 op） | 核心不动 + 单文件分发 + 协作底座（backend=innerdb 绑定或 hub） | 适配层代码；op 面要在壳里定义一遍 |
+| **F4 混合** | 壳 + 自建后端保留 | 完整 rpc + 部分自建（proxyPrefixes 或插件出站调用） | 两套边界要维护 |
+
+### 13.3 边界规则与冲突结论
+
+- **壳内不共享状态**：mailbox 串行只保证在 Envelope 边界；核心内部并发是黑盒
+  （self-contained，与 subprocess 隔离同构）。适配器把核心调用结果经 recv loop
+  回复、把核心事件经推送帧发出——不把核心的 goroutine/锁漏进宿主语义。
+- **无结构性矛盾**：Room/容器从来只是承载方式之一（三形态 + Upstream）；"零知识"
+  不破（宿主仍不解释核心）；装配制入口不变（动态安装后 /api/apps 才显示）。
+- **两处诚实说明**：① 实现差距——零改造路径（manifest-only/P8）与壳路径（动态
+  子进程/P1-P3）都是设计就绪、**尚未实施**，今天能跑的只有编译期装配（需 trunk
+  import）；② 小遗留缺口——**动态多插件 Room**（F2 壳 + 宿主侧 innerdb/hub 同 Room
+  组合）需要 Recipe 从单 PluginName 列表化，列入 P1 范围（未决项 #3 关联）。
+
+### 13.4 落地动作
+
+1. P1 验收标准追加：**适配器模式样例**——一个 core sdk-free 的最小 legacy app
+   （cmd/server + cmd/plugin 两 main）经动态安装跑通 echo 与一次事件推送。
+2. PLUGIN-GUIDE 增"路线 D：存量应用适配"章（两 main 布局、adapter 三分类
+   搬/shim/丢 与 PORTING-NOTES 呼应、F 路径选型）。
+3. 术语对齐：对外统一口径 = "插件是个壳"指 cmd/plugin 这一层；核心是否用
+   Room Actor 由应用自己决定。
+
+## 14. 补充事项（2026-10-09 评审拾遗，实施时逐项落）
+
+1. **PC 用户数据目录选型（真风险）**：§5.3 把 installed/ 放 `UserCacheDir`——cache 语义
+   意味着系统清理工具可以合法清掉它，**用户装的应用和存档数据不能放 cache**。修订：
+   bundled 释放区留 UserCacheDir（可再生），`installed/` 改 `UserConfigDir`（Roaming
+   语义）；server 形态 CWD 不变。→ P2/P3 实施时定。
+2. **manifest_version 字段**：plugin.json 的 protocol_version 只管子进程流协议，manifest
+   格式自身演进无版本可判（未知字段拒绝能防拼写、防不了语义变更）。加
+   `"manifest_version": 1`，严格解析校验。→ P1。
+3. **server 形态管理面角色门槛**：动态安装启用后"谁能装/卸"没有执法——LDAP 的
+   groups（D20）正好承接：`admin` 组才可见管理页写操作，PC 单用户天然跳过。与 D19
+   授权模型是两回事（那个管应用能力，这个管管理动作）。→ P4b/P9 实施。
+4. **更新的原子换目录在 Windows 有短暂 404 窗口**（旧目录 rename 出 → 新目录 rename
+   入，两步之间）：更新流程文档注明"切换瞬间个别请求可能 404"，入口 HTML 本就
+   no-cache，前端重试即可。→ P3 实施注脚。
+5. **应用实例上限提级**：动态插件 + 多用户化后，"每 Room 一子进程"在 server 上需要
+   进程数帽（cloudillo：上限 100 + 1h 逐出；我们已有 10min 空闲自毁，缺上限）。
+   未决项 #2 从"单机 PoC 无压力"升为"多用户形态必做"。→ 视 server 形态需求，挂
+   批次 3/4 之后。
+6. **新形态的 e2e 覆盖**：F3 反代 smoke（入口 200 + 自有 WS 透传）与 F1 安装 smoke
+   进 app/e2e 目录——卸载/更新/隔离的回归不能只靠浏览器手测。→ P3/P8 验收增补。

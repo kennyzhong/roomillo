@@ -41,7 +41,9 @@ P6 签名/headless：持续后置（不排期）
 ## 3. 批次 2：动态安装主线（~4 天）
 
 顺序：P1 契约层 → P2 引擎层 → P3 安装面 → P4b 管理页 → P4c 安装向导 → P5 打包工具。
-（细节见 DYNAMIC-PLUGINS-PLAN §8；P4 页面拆分见 PLUGIN-CONSOLE-DESIGN §8。）
+（细节见 DYNAMIC-PLUGINS-PLAN §8；P4 页面拆分见 PLUGIN-CONSOLE-DESIGN §8。
+P1 含 **存量应用适配样例**（§13/D22：core sdk-free 两 main 布局经动态安装跑通）——
+这是"存量 go backend + vue/react 轻松融入"的机制验证。）
 
 **关键验收**：
 - 拖**无 manifest 纯前端 zip** → 自动生成 id/名称（可编辑）→ 免重启入口出现 → iframe 打开（F1 形态闭环）
