@@ -2,7 +2,7 @@
 
 > 本篇是**操作手册**：怎么写一个插件、怎么把它装配进主干、运行时链路是什么、坑在哪。
 > 结构规范以 `ARCHITECTURE.md` 为唯一真相；wire 契约以 `roomillo.doc/cloudillo-reference/` 为准绳；
-> diwan 移植专项见 `roomillo.doc/diwan-reference/08`。**移植现成应用（React/Vue）的实战笔记与坑清单见 `PORTING-NOTES.md`**（含 Envelope ctype 编码声明）。与本文冲突时以 ARCHITECTURE.md 为准并回改本文。
+> diwan 移植专项见 `roomillo.doc/diwan-reference/08`。**移植现成应用（React/Vue）的实战笔记与坑清单见 `doc/PORTING-NOTES.md`**（含 Envelope ctype 编码声明）。与本文冲突时以 ARCHITECTURE.md 为准并回改本文。
 
 ---
 

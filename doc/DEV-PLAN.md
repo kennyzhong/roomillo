@@ -1,0 +1,97 @@
+# DEV-PLAN — 开发排期总览（2026-10-09）
+
+> 汇总当前全部待办工作流并编排顺序。设计依据：`doc/DYNAMIC-PLUGINS-PLAN.md`、
+> `doc/PLUGIN-CONSOLE-DESIGN.md`、`doc/COLLAB-DESIGN.md`、`roomillo.doc/diwan-reference/08`。
+> 粗估单位 = agent 辅助下的人日；每批次有验收线，完成打勾回填本表状态。
+
+## 0. 全景依赖图
+
+```
+批次0 入库地基（无依赖，立刻，~0.5d）
+  ├─> 批次1 可观测+菜单（P4a / P7，无前置，~1.5d）
+  ├─> 批次2 动态安装主线（P1→P2→P3→P4b/c + P5，~4d）
+  ├─> 批次3 Upstream+身份源（P8 / P9，可并行，~2.5d）
+  └─> 批次4 协作底座（C1→C2→C3→C4，~2.5d，可与 2/3 穿插）
+批次5 diwan 主线收尾（D4→D5→D6，~3d，与 2/3 并行——主要在 diwansheets 仓）
+批次6 原型 backend + SLG 移植（用户手动为主，穿插）
+P6 签名/headless：持续后置（不排期）
+```
+
+排序原则：无前置且即刻有价值的最先（Console/菜单）；核心链路（动态安装）紧随；
+可并行的独立流（Upstream/身份源、diwan）不串行等待；用户手动线不阻塞 agent 流。
+
+## 1. 批次 0：入库地基（立刻，~0.5 天）
+
+| 项 | 说明 |
+|---|---|
+| example_innerdb 仓 git init + 首提交 | 含未提交的 rt 持久化工作（SQLiteStore+水合）、聊天演示页、hub/timer 样例 |
+| app 仓提交 | slg_hex_map 迁出（删除+引用更新）、`doc/` 四份文档（三设计+本计划）、gd_editor/slg_perf_catch README 引用更新、PLUGIN-GUIDE 链接修正 |
+| gen_plugins.go 还原默认版 | 当前是开发装配版（含 diwansheets/innerdb/timer），提交前 `go run ./cmd/genregistry` |
+| e2e/单测全绿确认 | `go test ./...` + 冒烟 |
+
+**验收**：app 仓工作区只剩有意保留的修改；双端裸 build 通过。⚠ 需要用户发话提交。
+
+## 2. 批次 1：可观测与菜单（~1.5 天，无前置）
+
+| 片 | 内容 | 验收 |
+|---|---|---|
+| P4a Console 总线+SSE | slog 多路 handler、ring buffer、`/api/console/stream\|sources`、goplugin stderr 接管、roomCtx Logger 注入字段、ConsoleView 基础版 | Console 实时看到：启动/装配、Room join-自毁、diwansheets 子进程 stderr、innerdb 引擎日志 |
+| P7 侧边栏菜单管理 | 整理模式（拖拽排序/钉/改名）+ 置顶区 + 全部应用折叠 + localStorage 偏好（PLUGIN-CONSOLE-DESIGN §2.1） | 现有四入口排序/钉/折叠/改名全链路；损坏偏好自动重置 |
+
+## 3. 批次 2：动态安装主线（~4 天）
+
+顺序：P1 契约层 → P2 引擎层 → P3 安装面 → P4b 管理页 → P4c 安装向导 → P5 打包工具。
+（细节见 DYNAMIC-PLUGINS-PLAN §8；P4 页面拆分见 PLUGIN-CONSOLE-DESIGN §8。）
+
+**关键验收**：
+- 拖**无 manifest 纯前端 zip** → 自动生成 id/名称（可编辑）→ 免重启入口出现 → iframe 打开（F1 形态闭环）
+- 子进程包（diwansheets 式）安装 → join/echo 往返（F2）；backend=innerdb 纯前端包 set/get/sync 可用（F1+）
+- type 冲突/协议失配拒绝且回滚；卸载等空闲自动续；提交前 gen 还原默认版
+- P5：`pluginpack` 打一个样例 zip 走完安装全链路 + PLUGIN-GUIDE"路线 C"章
+
+## 4. 批次 3：Upstream + 身份源（~2.5 天，可与批次 2 并行）
+
+| 片 | 内容 | 验收 |
+|---|---|---|
+| P8 反代（D14-D18） | internal/proxy（strip-prefix / WS upgrade / SSE flush / 502 策略）→ 编译期 Upstream Recipe 先验证 → manifest-only 表单注册；§12 增补：permissions 展示与 identity 分级注入、F4 混合 proxyPrefixes、观测开关+健康视图 | 外部已有应用零改造挂入（SLG GM 台试挂）：入口出现、自身路由与 WS 正常、绕过宿主直连被拒；F4 join 正常且声明前缀反代 |
+| P9 身份源（D20） | `IdentitySource{Verify}` + LocalStatic + **LDAP 客户端**（bind 验证）+ 登录端点密码字段 | server 形态 LDAP 登录成功/失败；PC 自输入与现状一致（可选 LDAP）；未授权 identity 的注入头被剥离 |
+
+## 5. 批次 4：协作底座（~2.5 天，可与批次 2/3 穿插）
+
+顺序：C1 `RoomContext.Notify` → C2 hub（URI 主题+在场）→ C3 JobRunner+任务中心 → C4 Console jobs 来源。
+
+**关键验收**：CRUD 样例双连接 watch 同一 URI 删改只推订阅者；页面在场名单实时（view/edit）；
+导出任务提交不阻塞房间/进度实时/取消生效/Room 自毁后注册表可查；Console 出现 jobs 分支。
+
+## 6. 批次 5：diwan 主线收尾（~3 天，穿插，主要在 diwansheets 仓）
+
+| 项 | 说明 |
+|---|---|
+| D4 XLSX 两端 I/O | 客户端 SheetJS + 服务端 excelize + Vulos Charts 隐藏表回环（API 面承载） |
+| D5 protected ranges | 服务端 fail-closed 校验（对照已存储旧内容） |
+| D6 Room 持久化 | 机制已在 example_innerdb 验证（写穿+水合），按 diwan 08 §8 落地 |
+
+与批次 2/3 并行的冲突面小（不同仓）；宿主侧校验点若与 P2 引擎层改动相遇，以 rebase 顺序解决。
+
+## 7. 批次 6：原型 backend + SLG 移植（用户手动为主，穿插）
+
+| 项 | 路径 | agent 支援点 |
+|---|---|---|
+| slg_hex_map backend | BACKEND-PLAN 已有方案（Room Actor/Feeder/ctype），用户手动填业务 op | hub/innerdb 接线、Notify 原语、瓦片静态路由 |
+| slg_perf_catch TPS 调度器 | HTTP 契约已定稿（README） | 用 timer 姿势（ctx.After 自续期）即可，**不依赖 C3** |
+| gd_editor backend | Python 沙盒执行 = 长任务 | **建议等 C3**（JobRunner cast/reply 正好承载脚本执行） |
+| SLG 移植 S1→S2→S3 | 用户手动（PORTING-NOTES 是指南） | 按需咨询；S2 可借 F4 混合形态先挂壳 |
+
+## 8. 持续后置项（不排期）
+
+P6 签名/headless；真第三方 sandbox+scoped token（未决项 #1）；per-user 全局通知总线
+（#5，范围已收窄）；子域名方案（server 可选）；服务端菜单偏好同步；ydoc compact（#7）。
+
+## 9. 横切纪律（贯穿所有批次）
+
+1. gen_plugins.go 提交默认版；lock 变更随评审。
+2. 起服前 `taskkill //F //IM roomillo-server.exe`（8090 坑）。
+3. 每片验收链沿用：build → probe → 起服 → /api/apps → e2e/浏览器 → 还原 gen。
+4. 一切设计偏离回填 cloudillo-reference/08 §7 与 ARCHITECTURE 决策表。
+5. 不上云规则适用（SLG 相关代码不外发）。
+6. 每批次完成：本表打勾 + 相关 PLAN 文档状态回填 + 记忆更新。
