@@ -137,8 +137,8 @@ Notify(memberIDs []string, env Envelope)
 
 | 片 | 内容 | 验收 |
 |---|---|---|
-| C1 引擎原语 | RoomContext.Notify（room.go 十行）；types 注释更新 | 单测：定向单播命中/静默跳过 |
-| C2 hub 组件 | watch/unwatch/publish/here/heartbeat + After 自续期清理；落 `roomillo.plugin.example_innerdb` 作姊妹样例（与 innerdb/timer 同仓三样例），正式化时提升 builtin | CRUD 样例：双连接 watch 同一 URI，删改只推订阅者；页面在场名单实时 |
+| C1 引擎原语 ✅ | RoomContext.Notify（room.go 十行）；types 注释更新 | 单测：定向单播命中/静默跳过 |
+| C2 hub 组件 | watch/unwatch/publish/here/heartbeat + After 自续期清理；落 **`roomillo.plugin.example_crud`**（独立插件仓，2026-10-09 用户定调 CRUD 样例独立、不进主干） | CRUD 样例：双连接 watch 同一 URI，删改只推订阅者；页面在场名单实时 |
 | C3 JobRunner + 任务中心 | 宿主注册表 + worker 池 + After(0) 回流 + jobs/<id> 主题 + shell 任务中心抽屉 | 导出样例任务：提交不阻塞房间、进度实时、取消生效、Room 自毁后注册表可查 |
 | C4 Console 接入 | jobs 来源树分支 | 任务日志与宿主/插件日志同时间线 |
 

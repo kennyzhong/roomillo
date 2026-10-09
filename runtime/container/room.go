@@ -93,6 +93,7 @@ func (c roomCtx) Logger() *slog.Logger {
 	return c.r.log.With("room", c.r.id)
 }
 func (c roomCtx) Broadcast(env types.Envelope, exceptID string) { c.r.broadcast(env, exceptID) }
+func (c roomCtx) Notify(ids []string, env types.Envelope)        { c.r.notify(ids, env) }
 func (c roomCtx) After(d time.Duration, fn func()) {
 	// 定时器到点后把回调作为消息投回 mailbox——回调在 Actor 循环内执行，
 	// 这是"禁止插件起 goroutine"的合法替代路径。
@@ -206,6 +207,15 @@ func (r *room) dispatch(m message) {
 	}
 	if reply != nil {
 		r.reply(m.from, *reply)
+	}
+}
+
+// notify 定向单播（C1）：命中的成员入出站队列，未命中静默跳过。
+func (r *room) notify(ids []string, env types.Envelope) {
+	for _, id := range ids {
+		if sub, ok := r.members[id]; ok {
+			_ = sub.Send(env)
+		}
 	}
 }
 

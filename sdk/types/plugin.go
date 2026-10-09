@@ -26,6 +26,10 @@ type RoomContext interface {
 	// Broadcast 异步扇出：只入各成员出站队列，绝不同步写连接。
 	// exceptID 为空字符串表示广播给所有人。
 	Broadcast(env Envelope, exceptID string)
+	// Notify 定向单播（COLLAB-DESIGN C1）：只入指定成员的出站队列——
+	// 同一"绝不同步写连接"纪律。不存在/已离开的成员静默跳过。
+	// 典型用途：URI 主题的订阅者定向投递、审批提醒（人在本 Room 内）。
+	Notify(memberIDs []string, env Envelope)
 	// After 定时回调转投 mailbox——awareness 清理、快照 flush 等
 	// 后台任务的唯一合法姿势，禁止插件自己起 goroutine。
 	After(d time.Duration, fn func())

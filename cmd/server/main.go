@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 
+	"roomillo/runtime/auth"
+
 	_ "roomillo/internal/registry" // 注册表：import 即注册全部选中插件
 	"roomillo/internal/webassets"
 	"roomillo/runtime/bootstrap"
@@ -19,6 +21,11 @@ func main() {
 	addr := flag.String("addr", ":8090", "监听地址")
 	webDir := flag.String("web", "", "开发模式：用外部目录替代内嵌 shell（前端热更调试）")
 	dynamic_ := flag.Bool("dynamic", false, "启用动态插件安装/卸载（server 形态默认关，D8）")
+	identitySrc := flag.String("identity", "local", "身份验证源：local（免密，PC 默认）| ldap（D20）")
+	ldapURL := flag.String("ldap-url", "", "LDAP 目录地址（ldap:// ldaps://）")
+	ldapBindDN := flag.String("ldap-bind-dn", "", "用户 DN 模板（%s=用户名，如 cn=%s,ou=people,dc=corp,dc=org）")
+	ldapStartTLS := flag.Bool("ldap-starttls", false, "bind 前升级 StartTLS")
+	ldapInsecure := flag.Bool("ldap-insecure", false, "跳过 TLS 证书校验（内部自签目录）")
 	flag.Parse()
 
 	exeDir := "."
@@ -31,6 +38,17 @@ func main() {
 		HostVersion:          "0.3.0-dev",
 		EnableDynamicInstall: *dynamic_,
 		MaxUploadBytes:       256 << 20,
+	}
+	if *identitySrc == "ldap" {
+		src2, err := auth.NewLdapSource(*ldapURL, *ldapBindDN, *ldapStartTLS, *ldapInsecure)
+		if err != nil {
+			log.Error("LDAP 身份源配置错误", "err", err)
+			os.Exit(2)
+		}
+		opts.IdentitySource = src2
+		log.Info("身份源：LDAP", "url", *ldapURL)
+	} else {
+		log.Info("身份源：local（免密，仅用户名）")
 	}
 	if *dynamic_ {
 		// 动态安装区与 staging 放宿主工作目录（server 形态；UserConfigDir 选型随 PC 形态落地）

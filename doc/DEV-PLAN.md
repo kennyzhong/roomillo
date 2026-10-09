@@ -48,7 +48,7 @@ P6 签名/headless：持续后置（不排期）
 
 顺序：P1 契约层 → P2 引擎层 → P3 安装面 → P4b 管理页 → P4c 安装向导 → P5 打包工具。
 （细节见 DYNAMIC-PLUGINS-PLAN §8；P4 页面拆分见 PLUGIN-CONSOLE-DESIGN §8。
-P1 含 **存量应用适配样例**（§13/D22：core sdk-free 两 main 经动态安装跑通）——
+P1 含 **存量应用适配样例**（§13/D22：core sdk-free 两 main 经动态安装跑通；样例落 `examples/legacyapp`，工作区根，不在主干）——
 这是"存量 go backend + vue/react 轻松融入"的机制验证。）
 
 **完成记录**：
@@ -69,16 +69,31 @@ P1 含 **存量应用适配样例**（§13/D22：core sdk-free 两 main 经动�
 F1+innerdb（join set/get）、F2 legacy_app（join/add/changed 推送/value）全部 e2e 绿；
 重复安装冲突拒绝；卸载成功/manifest-only 注册（ext_app）✓。
 
-## 4. 批次 3：Upstream + 身份源（~2.5 天，可与批次 2 并行）
+## 4. 批次 3：Upstream + 身份源（~2.5 天，可与批次 2 并行）✅ 完成 2026-10-09（代码未提交）
 
 | 片 | 内容 | 验收 |
 |---|---|---|
-| P8 反代（D14-D18） | internal/proxy（strip-prefix / WS upgrade / SSE flush / 502 策略）→ 编译期 Upstream Recipe 先验证 → manifest-only 表单注册；§12 增补：permissions 展示与 identity 分级注入、F4 混合 proxyPrefixes、观测开关+健康视图 | 外部已有应用零改造挂入（SLG GM 台试挂）：入口出现、自身路由与 WS 正常、绕过宿主直连被拒；F4 join 正常且声明前缀反代 |
-| P9 身份源（D20） | `IdentitySource{Verify}` + LocalStatic + **LDAP 客户端**（bind 验证）+ 登录端点密码字段 | server 形态 LDAP 登录成功/失败；PC 自输入与现状一致（可选 LDAP）；未授权 identity 的注入头被剥离 |
+| P8 反代（D14-D18）✅ | `runtime/proxy`：httputil.ReverseProxy（strip-prefix / WS upgrade / SSE flush / 502 策略）→ 编译期 Upstream Recipe 先验证 → manifest-only 表单注册；§12 增补：permissions 展示与 identity 分级注入、F4 混合 proxyPrefixes、观测开关+健康视图 | 外部已有应用零改造挂入（SLG GM 台试挂）：入口出现、自身路由与 WS 正常、绕过宿主直连被拒；F4 join 正常且声明前缀反代 |
+| P9 身份源（D20）✅ | `IdentitySource{Verify}` + LocalStatic + **LDAP 客户端**（bind 验证）+ 登录端点密码字段 | server 形态 LDAP 登录成功/失败；PC 自输入与现状一致（可选 LDAP）；未授权 identity 的注入头被剥离 |
 
-## 5. 批次 4：协作底座（~2.5 天，可与批次 2/3 穿插）
+**完成记录**：
+- P8 ✅ `runtime/proxy`（ReverseProxy Rewrite：strip-prefix + X-Forwarded-Prefix/Proto +
+  X-Roomillo-Identity 分级注入 + roomillo_session cookie 剥离；WS/SSE 透传；502 → Console
+  ERROR）；bootstrap /apps 分流（upstream 先于静态，lookup 即时读 spi）；manifest-only 注册
+  带 identity 分级（none|id|profile）
+  - 实测坑修复：singleSuffix 拼 URL 丢开头斜杠（上游 400，经原始 TCP dumper 抓包定位）；
+    未登录访问信任模式 upstream 返回 401（D16 fail-closed）
+- P9 ✅ auth：IdentitySource{Verify} + LoginCred + 登录端点密码字段；`runtime/auth/ldap.go`
+  （go-ldap v3 bind 模板式客户端，DN 转义，StartTLS/InsecureSkipVerify 可配；网络错误≠凭据错误）
+  + cmd/server flags（-identity local|ldap -ldap-url -ldap-bind-dn -ldap-starttls -ldap-insecure）
+- 落位说明：proxy 亦落 runtime 模块（同 plugininstall 理由）
+- 遗留：LDAP 真实目录联测（需用户容器环境）；Console upstream/<type> 访问日志 debug 开关
+  （D21）与管理页健康视图（属 P4 polish）；SLG GM 台真实挂入演练
 
-顺序：C1 `RoomContext.Notify` → C2 hub（URI 主题+在场）→ C3 JobRunner+任务中心 → C4 Console jobs 来源。
+## 5. 批次 4：协作底座（~2.5 天）◐ C1/C2 完成 2026-10-09，C3/C4 待做
+
+顺序：C1 `RoomContext.Notify` ✅ → C2 hub ✅（落 `roomillo.plugin.example_crud`，独立仓：hub 库 + CRUD Feature + 无构建静态前端，e2e TestCrudSmoke 绿）→ C3 JobRunner+任务中心 → C4 Console jobs 来源。
+> 用户定调（2026-10-09）：CRUD 样例独立成 example 插件、legacyapp 撤出主干（移 `examples/legacyapp`，模块路径不变）——主干要干净，无关内容都在仓外。
 
 **关键验收**：CRUD 样例双连接 watch 同一 URI 删改只推订阅者；页面在场名单实时（view/edit）；
 导出任务提交不阻塞房间/进度实时/取消生效/Room 自毁后注册表可查；Console 出现 jobs 分支。

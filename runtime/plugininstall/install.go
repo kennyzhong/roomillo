@@ -195,14 +195,19 @@ func (m *Manager) InstallZip(r io.Reader, meta *FormMeta) (*manifest.Manifest, e
 }
 
 // RegisterForm manifest-only 注册（D17，F3 纯壳代理最轻形态）。
-func (m *Manager) RegisterForm(f FormMeta, upstream string) (*manifest.Manifest, error) {
+// identity：none|id|profile（默认 id——反代身份注入分级，D19/D20）。
+func (m *Manager) RegisterForm(f FormMeta, upstream, identity string) (*manifest.Manifest, error) {
 	if f.Type == "" {
 		return nil, fmt.Errorf("type 必填")
+	}
+	if identity == "" {
+		identity = "id"
 	}
 	mf := &manifest.Manifest{
 		Type: f.Type, DisplayName: f.Name, Version: "0.1.0",
 		ManifestVer: manifest.SchemaVersion, Backend: manifest.BackendUpstream,
-		Upstream: upstream,
+		Upstream:    upstream,
+		Permissions: &manifest.Permissions{Identity: identity},
 	}
 	if err := mf.Validate(m.goos, m.isEngine); err != nil {
 		return nil, err
@@ -374,38 +379,41 @@ func (m *Manager) installedTypes() map[string]string {
 
 // ---- 内部装配 ----
 
-// register 由 manifest + 目录构建 Recipe 并注册（D2 通用外挂件三形态）。
+// register 由 manifest + 目录构建 Recipe 并注册（D2 通用外挂件三形态 + D18）。
 func (m *Manager) register(mf *manifest.Manifest, dir string) error {
-	r := m.recipe(mf, dir)
-	return spi.RegisterDynamic(r)
+	return spi.RegisterDynamic(m.recipe(mf, dir))
 }
 
 func (m *Manager) recipe(mf *manifest.Manifest, dir string) spi.Recipe {
+	r := spi.Recipe{
+		Type: mf.Type, DisplayName: mf.DisplayName,
+		Permissions: mf.Permissions,
+	}
+	if mf.Upstream != "" { // D18：upstream 是可叠加能力（F4 混合 = subprocess + 反代前缀）
+		r.Upstream = mf.Upstream
+		r.ProxyPrefixes = mf.ProxyPrefixes
+	}
 	switch {
 	case mf.Backend == manifest.BackendSubprocess:
-		return spi.Recipe{
-			Type: mf.Type, DisplayName: mf.DisplayName,
-			PluginName: mf.Type, FeatureName: mf.Type,
-			Subprocess: true,
-			Handshake:  dynamic.Handshake,
-			NewRPCStub: func() any { return &dynamic.Stub{} },
-			NewRemote: func(raw any, ctl spi.RemoteControl) types.Plugin {
-				return dynamic.NewRemote(raw, ctl, mf.Type)
-			},
-			NewFeature: func() types.Feature { return dynamic.NewFeature(mf.Type) },
-			ExePath:    filepath.Join(dir, mf.GoosEntry(m.goos)),
+		r.Subprocess = true
+		r.PluginName = mf.Type
+		r.FeatureName = mf.Type
+		r.Handshake = dynamic.Handshake
+		r.NewRPCStub = func() any { return &dynamic.Stub{} }
+		r.NewRemote = func(raw any, ctl spi.RemoteControl) types.Plugin {
+			return dynamic.NewRemote(raw, ctl, mf.Type)
 		}
-	case mf.Backend == manifest.BackendUpstream || mf.Backend == manifest.BackendNone:
-		// 纯静态配方：入口 +（前端）；无 Room（gate 跳过空 PluginName）
-		return spi.Recipe{Type: mf.Type, DisplayName: mf.DisplayName}
-	default:
+		r.NewFeature = func() types.Feature { return dynamic.NewFeature(mf.Type) }
+		r.ExePath = filepath.Join(dir, mf.GoosEntry(m.goos))
+	case mf.Backend == manifest.BackendUpstream:
+		// 纯壳代理：无 Room（gate 跳过空 PluginName），HTTP 面归 proxy 层
+	case mf.Backend != manifest.BackendNone:
 		// 内置引擎绑定（D12）：PluginName/FeatureName 指向 builtin 注册名，
 		// 容器/provider 按名复用工厂——零引擎改动。
-		return spi.Recipe{
-			Type: mf.Type, DisplayName: mf.DisplayName,
-			PluginName: mf.Backend, FeatureName: mf.Backend,
-		}
+		r.PluginName = mf.Backend
+		r.FeatureName = mf.Backend
 	}
+	return r
 }
 
 func (m *Manager) loadManifest(dir string) (*manifest.Manifest, error) {

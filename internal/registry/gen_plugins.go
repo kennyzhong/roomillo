@@ -3,5 +3,9 @@
 package registry
 
 import (
+	_ "roomillo/plugin/diwansheets/feature"
+	_ "roomillo/plugin/examplecrud/crud"
+	_ "roomillo/plugin/exampleinnerdb/innerdb"
+	_ "roomillo/plugin/exampleinnerdb/timer"
 	_ "roomillo/plugins/ui-template/backend"
 )

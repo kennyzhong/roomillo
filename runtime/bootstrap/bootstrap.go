@@ -22,6 +22,7 @@ import (
 	"roomillo/runtime/container"
 	"roomillo/runtime/gate"
 	"roomillo/runtime/plugininstall"
+	"roomillo/runtime/proxy"
 	"roomillo/runtime/provider/goplugin"
 	"roomillo/sdk/spi"
 	"roomillo/sdk/types"
@@ -49,6 +50,9 @@ type Options struct {
 	MaxUploadBytes int64
 	// HostVersion 宿主版本号（min_host_version 校验用）。
 	HostVersion string
+	// IdentitySource 身份验证源（D20）：nil = PoC 免密（PC 端默认）；
+	// server 多人容器配 LDAP（auth.NewLdapSource）。
+	IdentitySource auth.IdentitySource
 }
 
 // apiMaxBodyBytes 插件 API 面请求体上限（8MiB，量级参考 diwan updatelog 帧；
@@ -69,8 +73,9 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 	// 子进程插件随 Plugin.Close 退出——进程不再累积。
 	cs.Rooms.SetIdleGrace(10 * time.Minute)
 
-	// 会话认证（系统能力）：HTTP 端点 + gate WS 升级校验
-	sessions := auth.New(auth.NewMemoryStore())
+	// 会话认证（系统能力）：HTTP 端点 + gate WS 升级校验。
+	// IdentitySource 非 nil 时登录须先过凭据验证（LDAP 客户端，D20）。
+	sessions := auth.NewWithSource(auth.NewMemoryStore(), opts.IdentitySource)
 
 	// 动态插件（P3）：installed/ 扫描即注册表；管理写操作受 EnableDynamicInstall 门禁。
 	var installer *plugininstall.Manager
@@ -313,7 +318,7 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 				plugininstall.HTTPError(w, http.StatusBadRequest, "manifest-only 注册需要 upstream URL")
 				return
 			}
-			mf, err := installer.RegisterForm(*meta, upstream)
+			mf, err := installer.RegisterForm(*meta, upstream, r.FormValue("identity"))
 			if err != nil {
 				plugininstall.HTTPError(w, http.StatusBadRequest, err.Error())
 				return
@@ -383,13 +388,37 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 	shellFS := fs.FS(shellSub(static, opts.WebDir))
 	mux.Handle("/", spaHandler(shellFS))
 
-	// /apps/<type>/ 两级来源：动态安装目录优先（overlay），embed 兜底（D7）。
+	// /apps/<type>/：upstream 类型先走宿主内建反代（D14，会话鉴权后转发，
+	// 身份按 permissions.identity 分级注入）；其余动态/内置走 overlay 静态（D7）。
+	upstreamLookup := func(typeName string, req *http.Request) (proxy.Target, bool) {
+		for _, rec := range spi.All() {
+			if rec.Type == typeName && rec.Upstream != "" {
+				grade := "id"
+				if rec.Permissions != nil && rec.Permissions.Identity != "" {
+					grade = rec.Permissions.Identity
+				}
+				identity, _ := sessions.FromRequest(req)
+				return proxy.Target{
+					URL: rec.Upstream, Prefixes: rec.ProxyPrefixes,
+					Identity: grade, IdentityID: identity,
+				}, true
+			}
+		}
+		return proxy.Target{}, false
+	}
+	proxyH := proxy.Handler(upstreamLookup, bus, log)
+
 	var appRoots []fs.FS
 	if opts.DynamicDir != "" {
 		appRoots = append(appRoots, os.DirFS(opts.DynamicDir))
 	}
 	appRoots = append(appRoots, appsSub(static))
-	mux.Handle("/apps/", appsHandler(appRoots...))
+	mux.HandleFunc("/apps/", func(w http.ResponseWriter, r *http.Request) {
+		if proxyH(w, r) {
+			return
+		}
+		appsHandler(appRoots...).ServeHTTP(w, r)
+	})
 
 	return mux
 }

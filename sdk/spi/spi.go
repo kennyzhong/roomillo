@@ -14,6 +14,7 @@ import (
 	"sort"
 	"sync"
 
+	"roomillo/sdk/manifest"
 	"roomillo/sdk/types"
 )
 
@@ -46,6 +47,11 @@ type Recipe struct {
 	// ExePath 是子进程 exe 的绝对路径（动态安装插件用，DYNAMIC-PLUGINS-PLAN D5）。
 	// 空 = 既有语义：provider exeDir 下的 <PluginName>.exe。
 	ExePath string
+
+	// ProxyPrefixes 非空 = 仅这些子前缀反代（F4 混合）；空 = 整树反代（纯壳代理）。
+	// Permissions 是微信式授权声明（D19）；反代按 Identity 分级注入身份头。
+	ProxyPrefixes []string
+	Permissions   *manifest.Permissions
 }
 
 // RemoteControl 是宿主交给远程插件包装层的子进程控制柄。
@@ -118,7 +124,9 @@ func (recipeProvider) Instantiate(name string) (types.Plugin, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	for _, r := range all {
-		if r.PluginName == name {
+		// 跳过 NewPlugin 为 nil 的引用型配方（backend=内置引擎绑定的动态配方，
+		// PluginName 指向引擎——实例化必须取引擎自身配方，D12/D18）
+		if r.PluginName == name && r.NewPlugin != nil {
 			return r.NewPlugin()
 		}
 	}

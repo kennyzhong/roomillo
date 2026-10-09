@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -27,17 +28,53 @@ type SessionStore interface {
 	Delete(token string) error
 }
 
+// IdentitySource 是可插拔身份验证源（D20，2026-10-09 收窄：LDAP 仅客户端 bind
+// 验证）。nil = PoC 免密模式（仅用户名，PC 端默认）。实现见 ldap.go。
+type IdentitySource interface {
+	// Verify 校验用户凭据；true = 通过。实现必须对 LDAP/网络错误返回 error
+	//（与"凭据错误"区分——网络失败不该锁死登录）。
+	Verify(user, cred string) (bool, error)
+}
+
 type Manager struct {
-	store SessionStore
+	store  SessionStore
+	source IdentitySource
 }
 
 func New(store SessionStore) *Manager { return &Manager{store: store} }
+
+// NewWithSource 装配身份验证源（server 多人容器形态：LDAP；PC 端保持 nil）。
+func NewWithSource(store SessionStore, src IdentitySource) *Manager {
+	return &Manager{store: store, source: src}
+}
 
 // Login 为身份签发会话令牌。
 func (m *Manager) Login(identity string) (string, error) {
 	if identity == "" {
 		return "", errEmptyIdentity
 	}
+	return m.issue(identity)
+}
+
+// LoginCred 带凭据登录：装配了 IdentitySource 时必须先过 Verify（D20——
+// server 多人容器登录前就要授权），否则等价于 Login（PoC 免密）。
+func (m *Manager) LoginCred(user, cred string) (string, error) {
+	if user == "" {
+		return "", errEmptyIdentity
+	}
+	if m.source != nil {
+		ok, err := m.source.Verify(user, cred)
+		if err != nil {
+			return "", fmt.Errorf("auth: 身份源不可用: %w", err)
+		}
+		if !ok {
+			return "", ErrBadCredentials
+		}
+	}
+	return m.issue(user)
+}
+
+func (m *Manager) issue(identity string) (string, error) {
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
@@ -120,15 +157,16 @@ func (m *Manager) RegisterRoutes(mux *http.ServeMux, log *slog.Logger) {
 	})
 	mux.HandleFunc("POST /api/session/login", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			User string `json:"user"`
+			User     string `json:"user"`
+			Password string `json:"password"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.User == "" {
-			http.Error(w, "need {user}", http.StatusBadRequest)
+			http.Error(w, "need {user,password?}", http.StatusBadRequest)
 			return
 		}
-		token, err := m.Login(req.User)
+		token, err := m.LoginCred(req.User, req.Password)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return
 		}
 		m.SetCookie(w, token)
@@ -147,7 +185,10 @@ func (m *Manager) RegisterRoutes(mux *http.ServeMux, log *slog.Logger) {
 }
 
 // MemoryStore 内存会话存储（PoC；生产换 SQLite 并加 TTL）。
-var errEmptyIdentity = errors.New("auth: empty identity")
+var (
+	errEmptyIdentity  = errors.New("auth: empty identity")
+	ErrBadCredentials = errors.New("auth: bad credentials")
+)
 
 type MemoryStore struct {
 	mu       sync.Mutex
