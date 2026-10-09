@@ -73,7 +73,7 @@ func (ps *PluginServer) newRoom(cfg RoomConfig) (*room, error) {
 			return nil, fmt.Errorf("instantiate plugin %q: %w", pc.Name, err)
 		}
 		created = append(created, p)
-		if err := p.Init(r.ctx()); err != nil {
+		if err := p.Init(r.ctxForPlugin(p.Name())); err != nil {
 			r = nil
 			return nil, fmt.Errorf("init plugin %q: %w", pc.Name, err)
 		}

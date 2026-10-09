@@ -74,12 +74,24 @@ func newRoom(id string, mailboxSize int, log *slog.Logger) *room {
 }
 
 // ctx 返回递给 Plugin/Feature 的能力句柄。
-func (r *room) ctx() types.RoomContext { return roomCtx{r} }
+func (r *room) ctx() types.RoomContext { return roomCtx{r: r} }
 
-type roomCtx struct{ r *room }
+// ctxForPlugin 返回带插件归属的上下文副本——Logger() 的日志带 plugin=<name> 字段
+// （Console 总线按此归源）。
+func (r *room) ctxForPlugin(plugin string) types.RoomContext { return roomCtx{r: r, plugin: plugin} }
 
-func (c roomCtx) RoomID() string             { return c.r.id }
-func (c roomCtx) Logger() *slog.Logger       { return c.r.log }
+type roomCtx struct {
+	r      *room
+	plugin string
+}
+
+func (c roomCtx) RoomID() string { return c.r.id }
+func (c roomCtx) Logger() *slog.Logger {
+	if c.plugin != "" {
+		return c.r.log.With("room", c.r.id, "plugin", c.plugin)
+	}
+	return c.r.log.With("room", c.r.id)
+}
 func (c roomCtx) Broadcast(env types.Envelope, exceptID string) { c.r.broadcast(env, exceptID) }
 func (c roomCtx) After(d time.Duration, fn func()) {
 	// 定时器到点后把回调作为消息投回 mailbox——回调在 Actor 循环内执行，

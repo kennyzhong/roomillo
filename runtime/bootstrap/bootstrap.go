@@ -5,16 +5,19 @@ package bootstrap
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
 	"roomillo/runtime/auth"
+	"roomillo/runtime/console"
 	"roomillo/runtime/container"
 	"roomillo/runtime/gate"
 	"roomillo/runtime/provider/goplugin"
@@ -41,7 +44,12 @@ const apiMaxBodyBytes = 8 << 20
 // BuildHandler 组装全部路由。
 // static 是前端产物根（shell/、apps/<type>/ 两棵子树），由调用方提供。
 func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
-	cs := container.NewContainerRoom(buildProvider(opts.ExeDir), log)
+	// Console 总线（P4a，PLUGIN-CONSOLE-DESIGN §4）：宿主日志与插件/Room 日志
+	// 汇入单一时间线——log 包裹多路 handler（原输出不动 + 总线镜像）。
+	bus := console.New(20000)
+	log = slog.New(console.MultiHandler(log.Handler(), bus.SlogHandler("host")))
+
+	cs := container.NewContainerRoom(buildProvider(opts.ExeDir, bus), log)
 	// 空闲回收（ARCHITECTURE.md §6.2 落地）：最后一名成员离开 10 分钟后自毁。
 	// 子进程插件随 Plugin.Close 退出——进程不再累积。
 	cs.Rooms.SetIdleGrace(10 * time.Minute)
@@ -76,6 +84,76 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 	mux.HandleFunc("/.well-known/cloudillo/id-tag", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"idTag":"localhost"}`))
+	})
+
+	// Console（P4a，PLUGIN-CONSOLE-DESIGN §4）：SSE 实时流 + 来源树。会话鉴权；
+	// 慢消费被总线断开时客户端 EventSource 自动重连，带 Last-Event-ID 从 ring 补齐。
+	mux.HandleFunc("/api/console/sources", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := sessions.FromRequest(r); !ok {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"sources": bus.Sources()})
+	})
+	mux.HandleFunc("/api/console/stream", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := sessions.FromRequest(r); !ok {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+			return
+		}
+		q := r.URL.Query()
+		var sources []string
+		for _, s := range strings.Split(q.Get("sources"), ",") {
+			if strings.TrimSpace(s) != "" {
+				sources = append(sources, s)
+			}
+		}
+		level := q.Get("level")
+		if level == "" {
+			level = "INFO"
+		}
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.WriteHeader(http.StatusOK)
+		writeSSE(w, console.Entry{}, true) // 重连注释行：立即确立流
+
+		last := uint64(0)
+		if v := r.Header.Get("Last-Event-ID"); v != "" {
+			last, _ = strconv.ParseUint(v, 10, 64)
+		}
+		if v := q.Get("lastEventId"); v != "" {
+			last, _ = strconv.ParseUint(v, 10, 64)
+		}
+		for _, e := range bus.Replay(last, sources, level) {
+			writeSSE(w, e, false)
+		}
+		flusher.Flush()
+
+		sub := bus.Subscribe(sources, level)
+		defer bus.Cancel(sub)
+		keep := time.NewTicker(15 * time.Second)
+		defer keep.Stop()
+		for {
+			select {
+			case e, ok := <-sub.Chan():
+				if !ok {
+					return // 慢消费被断开：客户端重连补齐
+				}
+				writeSSE(w, e, false)
+				flusher.Flush()
+			case <-keep.C:
+				_, _ = io.WriteString(w, ": keepalive\n\n")
+				flusher.Flush()
+			case <-r.Context().Done():
+				return
+			}
+		}
 	})
 
 	// 契约 #2：shell 菜单/卡片的数据源 = spi 配方表（import 即注册的插件自动出现）
@@ -159,7 +237,7 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 // buildProvider 按 Recipe 声明组装 Provider：Subprocess 插件走 goplugin
 // 子进程，其余走 Local（spi 注册表工厂）——registry 里手写的 providerRouter
 // 由此消失，"插件跑在哪"完全由插件自己的 Recipe 声明决定。
-func buildProvider(exeDir string) types.Provider {
+func buildProvider(exeDir string, sink *console.Bus) types.Provider {
 	sub := map[string]bool{}
 	for _, r := range spi.All() {
 		if r.Subprocess {
@@ -169,7 +247,7 @@ func buildProvider(exeDir string) types.Provider {
 	if len(sub) == 0 {
 		return spi.NewProvider()
 	}
-	return &providerRouter{gp: goplugin.New(exeDir), local: spi.NewProvider(), sub: sub}
+	return &providerRouter{gp: goplugin.New(exeDir, sink), local: spi.NewProvider(), sub: sub}
 }
 
 type providerRouter struct {
@@ -190,6 +268,16 @@ func (r *providerRouter) Close() error {
 		return r.gp.Close()
 	}
 	return nil
+}
+
+// writeSSE 写一条 Server-Sent Event；comment=true 时输出注释行（用于立即冲开响应头）。
+func writeSSE(w io.Writer, e console.Entry, comment bool) {
+	if comment {
+		_, _ = io.WriteString(w, ": stream\n\n")
+		return
+	}
+	data, _ := json.Marshal(e)
+	_, _ = fmt.Fprintf(w, "id: %d\ndata: %s\n\n", e.Seq, data)
 }
 
 func shellSub(static fs.FS, webDir string) fs.FS {

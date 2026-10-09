@@ -8,11 +8,13 @@ package goplugin
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sync"
 
+	"roomillo/runtime/console"
 	"roomillo/sdk/spi"
 	"roomillo/sdk/types"
 
@@ -22,6 +24,7 @@ import (
 
 type GoPlugin struct {
 	exeDir string // 子进程 exe 所在目录
+	sink   *console.Bus
 	mu     sync.Mutex
 	all    []*proc // 全部已启动子进程（宿主退出时统一回收）
 }
@@ -32,11 +35,13 @@ type proc struct {
 	recipe spi.Recipe
 }
 
-func New(exeDir string) *GoPlugin {
+// New 建 Provider。sink 非空时，子进程 stderr 与 go-plugin 宿主侧日志按
+// goplugin/<name> 来源汇入 Console 总线（PLUGIN-CONSOLE-DESIGN §4.3）；nil = 落 os.Stderr。
+func New(exeDir string, sink *console.Bus) *GoPlugin {
 	if exeDir == "" {
 		exeDir = "."
 	}
-	return &GoPlugin{exeDir: exeDir}
+	return &GoPlugin{exeDir: exeDir, sink: sink}
 }
 
 // Instantiate 为每个调用（= 每个 Room）启动独立子进程。
@@ -62,6 +67,15 @@ func (g *GoPlugin) launch(name string) (*proc, error) {
 	}
 	cmd := exec.Command(exe)
 	hideWindow(cmd) // Windows：阻止子进程弹出控制台窗口（管道握手不受影响）
+
+	// 日志接管：子进程自身 stderr（含其 hclog 输出）与握手期错误都进 Console 总线
+	logOut := io.Writer(os.Stderr)
+	procStderr := io.Writer(os.Stderr)
+	if g.sink != nil {
+		logOut = g.sink.Writer("goplugin/" + name)
+		procStderr = g.sink.Writer("goplugin/" + name)
+	}
+
 	// Phase D：单条 gRPC 常驻双向流（sdk/proto/plugin.proto）。NewRPCStub 返回
 	// 实现 plugin.GRPCPlugin 的插件（宿主仍零感知）；服务端协议由子进程握手宣告，
 	// 客户端在此只放行 gRPC。流会话由插件包装层经 sdk/channel 建立。
@@ -70,7 +84,8 @@ func (g *GoPlugin) launch(name string) (*proc, error) {
 		AllowedProtocols: []plugin.Protocol{plugin.ProtocolGRPC},
 		Plugins:          map[string]plugin.Plugin{name: r.NewRPCStub().(plugin.Plugin)},
 		Cmd:              cmd,
-		Logger:           hclog.New(&hclog.LoggerOptions{Level: hclog.Error, Output: os.Stderr}),
+		Stderr:           procStderr,
+		Logger:           hclog.New(&hclog.LoggerOptions{Level: hclog.Error, Output: logOut}),
 	})
 	rpcClient, err := cfg.Client()
 	if err != nil {

@@ -31,12 +31,18 @@ P6 签名/headless：持续后置（不排期）
 
 **验收**：app 仓工作区只剩有意保留的修改；双端裸 build 通过。⚠ 需要用户发话提交。
 
-## 2. 批次 1：可观测与菜单（~1.5 天，无前置）
+## 2. 批次 1：可观测与菜单（~1.5 天，无前置）✅ 2026-10-09 完成
 
 | 片 | 内容 | 验收 |
 |---|---|---|
-| P4a Console 总线+SSE | slog 多路 handler、ring buffer、`/api/console/stream\|sources`、goplugin stderr 接管、roomCtx Logger 注入字段、ConsoleView 基础版 | Console 实时看到：启动/装配、Room join-自毁、diwansheets 子进程 stderr、innerdb 引擎日志 |
-| P7 侧边栏菜单管理 | 整理模式（拖拽排序/钉/改名）+ 置顶区 + 全部应用折叠 + localStorage 偏好（PLUGIN-CONSOLE-DESIGN §2.1） | 现有四入口排序/钉/折叠/改名全链路；损坏偏好自动重置 |
+| P4a Console 总线+SSE ✅ | slog 多路 handler、ring buffer、`/api/console/stream\|sources`、goplugin stderr 接管、roomCtx Logger 注入字段、ConsoleView 基础版 | Console 实时看到：启动/装配、Room join-自毁、diwansheets 子进程 stderr、innerdb 引擎日志 |
+| P7 侧边栏菜单管理 ✅ | 整理模式（拖拽排序/钉/改名）+ 置顶区 + 全部应用折叠 + localStorage 偏好（PLUGIN-CONSOLE-DESIGN §2.1） | 现有四入口排序/钉/折叠/改名全链路；损坏偏好自动重置 |
+
+> 完成记录：`runtime/console`（ring/订阅/slog 接线/行切分，5 单测）；bootstrap 包裹 log + SSE
+> 两端点（Last-Event-ID 补齐）；goplugin ClientConfig.Stderr+Logger 接管（来源 goplugin/<name>）；
+> roomCtx.Logger 带 room=/plugin= 字段（来源提升 room/<id>）；ConsoleView/SideNav/App 接线。
+> 浏览器实测：来源树 host/room/chat-1/room/d1、级别过滤、置顶/改名"数据底座"/折叠/重载持久化。
+> 备注：goplugin 来源仅在子进程有 stderr 输出时出现（安静插件无行不注册——符合"出现过的来源"语义）。
 
 ## 3. 批次 2：动态安装主线（~4 天）
 
