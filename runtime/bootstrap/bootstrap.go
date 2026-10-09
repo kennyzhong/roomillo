@@ -139,7 +139,45 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"sources": bus.Sources()})
 	})
-	mux.HandleFunc("/api/console/stream", func(w http.ResponseWriter, r *http.Request) {
+		// 前端生命周期日志（浏览器侧 → Console，分级）：shell 的登录/登出/
+		// 沙盒打开关闭等事件，来源 web/<source>。静默失败不影响页面。
+		mux.HandleFunc("POST /api/console/client-log", func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := sessions.FromRequest(r); !ok {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			var req struct {
+				Level  string `json:"level"`
+				Source string `json:"source"`
+				Msg    string `json:"msg"`
+			}
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || strings.TrimSpace(req.Msg) == "" {
+				http.Error(w, "need {level,source,msg}", http.StatusBadRequest)
+				return
+			}
+			switch strings.ToUpper(req.Level) {
+			case "DEBUG", "INFO", "WARN", "ERROR":
+				req.Level = strings.ToUpper(req.Level)
+			default:
+				req.Level = "INFO"
+			}
+			src := "web/shell"
+			if s := req.Source; s != "" {
+				var b strings.Builder
+				for _, c := range strings.ToLower(s) {
+					if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+						b.WriteRune(c)
+					}
+				}
+				if b.Len() > 0 {
+					src = "web/" + b.String()
+				}
+			}
+			bus.Publish(req.Level, src, req.Msg)
+			w.WriteHeader(http.StatusNoContent)
+		})
+
+		mux.HandleFunc("/api/console/stream", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := sessions.FromRequest(r); !ok {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return

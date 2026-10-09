@@ -8,6 +8,7 @@ import PluginManageView from './views/PluginManageView.vue'
 import LoginView from './views/LoginView.vue'
 import { fetchApps } from './shell/registry.js'
 import { whoami, logout } from './shell/auth.js'
+import { clog, enableClog } from './shell/clog.js'
 
 const identity = ref(null) // null = 未登录（锁页面）
 const booted = ref(false) // boot 检查完成前不渲染任何视图（防登录页闪现）
@@ -21,15 +22,22 @@ onMounted(async () => {
   if (identity.value) apps.value = await fetchApps()
   booted.value = true
   applyTheme(theme.value)
+  // 仅登录态打 boot 日志——登录页发 client-log 会 401（clog 熔断就是为它准备的）
+  if (identity.value) {
+    clog('INFO', `shell boot 完成（identity=${identity.value}, apps=${apps.value.length}）`)
+  }
 })
 
 async function onLogged(id) {
   identity.value = id
   apps.value = await fetchApps()
   current.value = 'home'
+  enableClog() // 重新登录后恢复日志发送（服务端重启/登出曾熔断）
+  clog('INFO', `登录 ${id}`)
 }
 
 async function doLogout() {
+  clog('INFO', '登出')
   await logout()
   identity.value = null
   apps.value = []
@@ -37,9 +45,18 @@ async function doLogout() {
 }
 
 function openApp(type) {
+  // 沙盒切换：记录上一个 iframe 关闭 + 新视图打开（P4a 前端生命周期日志）
+  if (current.value !== 'home' && current.value !== '__console' && current.value !== '__plugins') {
+    clog('INFO', `沙盒关闭 ${current.value}`)
+  }
+  if (type === '__console' || type === '__plugins') clog('INFO', `打开宿主视图 ${type.slice(2)}`)
+  else clog('INFO', `沙盒打开 ${type}`)
   current.value = type
 }
 function goHome() {
+  if (current.value !== 'home' && current.value !== '__console' && current.value !== '__plugins') {
+    clog('INFO', `沙盒关闭 ${current.value}`)
+  }
   current.value = 'home'
 }
 function setTheme(mode) {

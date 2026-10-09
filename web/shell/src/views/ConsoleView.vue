@@ -19,12 +19,15 @@ let es = null
 function openStream() {
   if (es) es.close()
   status.value = 'connecting'
-  es = new EventSource(`/api/console/stream?level=${encodeURIComponent(level.value)}`)
+  const srcParam = source.value ? `&sources=${encodeURIComponent(source.value)}` : ''
+  es = new EventSource(`/api/console/stream?level=${encodeURIComponent(level.value)}${srcParam}`)
   es.onopen = () => (status.value = 'live')
   es.onerror = () => (status.value = 'reconnecting')
   es.onmessage = (ev) => {
     try {
-      entries.value.push(JSON.parse(ev.data))
+      const entry = JSON.parse(ev.data)
+      if (source.value && entry.source !== source.value) return
+      entries.value.push(entry)
       if (entries.value.length > MAX) entries.value.splice(0, entries.value.length - MAX)
       status.value = 'live'
     } catch {

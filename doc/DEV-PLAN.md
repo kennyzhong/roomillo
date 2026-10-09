@@ -38,7 +38,12 @@ P6 签名/headless：持续后置（不排期）
 | P4a Console 总线+SSE ✅ | slog 多路 handler、ring buffer、`/api/console/stream\|sources`、goplugin stderr 接管、roomCtx Logger 注入字段、ConsoleView 基础版 | Console 实时看到：启动/装配、Room join-自毁、diwansheets 子进程 stderr、innerdb 引擎日志 |
 | P7 侧边栏菜单管理 ✅ | 整理模式（拖拽排序/钉/改名）+ 置顶区 + 全部应用折叠 + localStorage 偏好（PLUGIN-CONSOLE-DESIGN §2.1） | 现有四入口排序/钉/折叠/改名全链路；损坏偏好自动重置 |
 
-> 完成记录：`runtime/console`（ring/订阅/slog 接线/行切分，5 单测）；bootstrap 包裹 log + SSE
+> 完成记录：`runtime/console`
+> **2026-10-09 增补**：client-log 通道（`POST /api/console/client-log`，浏览器侧生命周期
+> 日志进 Console，分级 + 来源 web/<source>，ConsoleView 来源过滤修复——建流传 sources
+> 参数 + 客户端侧双保险）；shell 生命周期打点（登录/登出/沙盒打开关闭）；diwansheets
+> Offline 徽标修复（useCollabFabric shim configured/joined=true——Room 面即协作后端，
+> 徽标如实显示 Live；旧 false 是 D2 fabric 移植残留）。（ring/订阅/slog 接线/行切分，5 单测）；bootstrap 包裹 log + SSE
 > 两端点（Last-Event-ID 补齐）；goplugin ClientConfig.Stderr+Logger 接管（来源 goplugin/<name>）；
 > roomCtx.Logger 带 room=/plugin= 字段（来源提升 room/<id>）；ConsoleView/SideNav/App 接线。
 > 浏览器实测：来源树 host/room/chat-1/room/d1、级别过滤、置顶/改名"数据底座"/折叠/重载持久化。
@@ -64,6 +69,20 @@ P1 含 **存量应用适配样例**（§13/D22：core sdk-free 两 main 经动�
 - P5 ◐ pluginpack 工具 ✓；GUIDE 路线 C 章节待写
 - 遗留（下一批）：动态多插件 Recipe（Recipe.Plugins 列表化，F2+引擎组合，关联 #3）；
   管理页抽屉/拖拽向导 polish；e2e 卸载/更新回归
+
+**2026-10-09 晚增补（diwan 同步渲染修正，用户实测驱动）**：
+- 本地回显缺失：RoomGridSession.setCell 乐观应用后不派发事件 → 修为**异步派发 remoteOp**
+  （同步派发在 React 提交前会重画旧数据——移植笔记已知坑）；对齐 diwan 原版：
+  本地/远端 op 都走同一粒度事件路径（diwan grid.ts _emitLocalOp/_ingestGridOp 同款）。
+- 整表重挂载废除：cell op 的 onRemote 从 loadDocument(mergeInto) 改为 **setData 合并
+  celldata**（对齐 diwan 原版 onRemote cell 分支原样写法；D2 时期"setData 不重画"的
+  观察与 diwan 原版行为矛盾——同版本 @fortune-sheet/react 1.0.4）。实测：WS 探针注入
+  set_cell，打开中的编辑器经 setData 粒度渲染出 PROBE（自动化截图验证），不再整表刷新。
+- 工具栏窄宽度闪烁：.fortune-toolbar 内容 1619px > 容器 745px 且 overflow visible——
+  溢出画到画布上互殴；改 overflow-x auto（细滚动条）。
+- 遗留观察：窄宽度下曾见网格双画布并排（自动化视口 1000px 时截图）——DOM 检查
+  canvas=1，疑似 fortune-sheet 窄布局家族问题，待用户真实环境复现再查。
+- 诊断工具沉淀：e2e/probe_setcell_test.go（向指定房间注入 set_cell 的探针，可复用）。
 
 **关键验收（实测）**：curl 安装 F1 无 manifest 包（autogen id 赤金哨站+前端 200）、
 F1+innerdb（join set/get）、F2 legacy_app（join/add/changed 推送/value）全部 e2e 绿；
