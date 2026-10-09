@@ -4,6 +4,7 @@ import SideNav from './layout/SideNav.vue'
 import HomeView from './views/HomeView.vue'
 import AppHost from './views/AppHost.vue'
 import ConsoleView from './views/ConsoleView.vue'
+import PluginManageView from './views/PluginManageView.vue'
 import LoginView from './views/LoginView.vue'
 import { fetchApps } from './shell/registry.js'
 import { whoami, logout } from './shell/auth.js'
@@ -76,6 +77,7 @@ const hideNav = computed(() => apps.value.length <= 1)
     <main class="main">
       <HomeView v-if="current === 'home'" :apps="apps" :identity="identity" @open="openApp" />
       <ConsoleView v-else-if="current === '__console'" />
+      <PluginManageView v-else-if="current === '__plugins'" />
       <AppHost v-else :apps="apps" :current="current" :theme="theme" :identity="identity" />
     </main>
   </div>

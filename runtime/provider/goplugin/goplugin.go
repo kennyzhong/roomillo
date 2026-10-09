@@ -61,7 +61,11 @@ func (g *GoPlugin) launch(name string) (*proc, error) {
 	if !ok {
 		return nil, fmt.Errorf("goplugin: unknown plugin %q", name)
 	}
-	exe := filepath.Join(g.exeDir, name+".exe")
+	// D5：动态安装插件带 ExePath（installed 目录内）；编译集成走 exeDir 平铺惯例
+	exe := r.ExePath
+	if exe == "" {
+		exe = filepath.Join(g.exeDir, name+".exe")
+	}
 	if _, err := os.Stat(exe); err != nil {
 		return nil, fmt.Errorf("goplugin: 子进程缺失 %s（先构建插件 exe，见 plugins.lock exe= 项）: %w", exe, err)
 	}
@@ -120,6 +124,25 @@ func (g *GoPlugin) Close() error {
 	}
 	g.all = nil
 	return nil
+}
+
+// KillByName 杀掉某插件的全部子进程实例（动态插件卸载用，DYNAMIC-PLUGINS-PLAN §7）。
+// 返回杀掉的实例数。
+func (g *GoPlugin) KillByName(name string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	killed := 0
+	kept := g.all[:0]
+	for _, p := range g.all {
+		if p.recipe.PluginName == name {
+			p.client.Kill()
+			killed++
+			continue
+		}
+		kept = append(kept, p)
+	}
+	g.all = kept
+	return killed
 }
 
 // control 是 RemoteControl 的 per-launch 实现：Rebind 为本实例重拉子进程。

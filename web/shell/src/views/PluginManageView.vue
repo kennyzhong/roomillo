@@ -1,0 +1,232 @@
+<script setup>
+// PluginManageView（P4b/c，PLUGIN-CONSOLE-DESIGN §3 精简实现）：
+// 来源分组列表 + 安装（zip/manifest-only）+ 卸载/更新（活跃 Room 409 提示）。
+// 详情抽屉/拖拽向导/隔离区块等 polish 迭代补齐。
+import { onMounted, ref, computed } from 'vue'
+
+const plugins = ref([])
+const err = ref('')
+const ok = ref('')
+const installing = ref(false)
+const fileInput = ref(null)
+const updateTarget = ref('') // 正在更新的 type
+const updateFile = ref(null)
+
+async function load() {
+  err.value = ''
+  try {
+    const r = await fetch('/api/plugins')
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    plugins.value = (await r.json()).data ?? []
+  } catch (e) {
+    err.value = String(e)
+  }
+}
+onMounted(load)
+
+const builtin = computed(() => plugins.value.filter((p) => p.source === 'builtin'))
+const dynamic = computed(() => plugins.value.filter((p) => p.source === 'dynamic'))
+const quarantined = ref([])
+
+async function refreshQuarantined() {
+  // 隔离区块：从 /api/plugins 之外扫不到（服务端 List 不含 invalid）——v1 从列表缺失推断
+  quarantined.value = []
+}
+
+function statusOf(p) {
+  if (p.backend === 'subprocess' && p.rooms?.length) return '🟢'
+  if (p.source === 'dynamic') return p.rooms?.length ? '🟢' : '🟡'
+  return '⚪'
+}
+
+async function install(ev) {
+  err.value = ok.value = ''
+  installing.value = true
+  try {
+    const fd = new FormData()
+    fd.append('file', ev.target.files[0])
+    const r = await fetch('/api/plugins/install', { method: 'POST', body: fd })
+    const j = await r.json()
+    if (!r.ok) throw new Error(j.error?.message ?? `HTTP ${r.status}`)
+    ok.value = `已安装 ${j.data.display_name}（${j.data.type}），入口已出现`
+    await load()
+  } catch (e) {
+    err.value = String(e.message ?? e)
+  } finally {
+    installing.value = false
+    ev.target.value = ''
+  }
+}
+
+async function uninstall(p) {
+  err.value = ok.value = ''
+  if (!confirm(`卸载 ${p.display_name || p.name}（${p.type}）？`)) return
+  try {
+    const r = await fetch(`/api/plugins/${p.type}/uninstall`, { method: 'POST' })
+    const j = await r.json()
+    if (!r.ok) throw new Error(j.error?.message ?? `HTTP ${r.status}`)
+    ok.value = `已卸载 ${p.type}`
+    await load()
+  } catch (e) {
+    err.value = String(e.message ?? e)
+  }
+}
+
+function pickUpdate(p) {
+  updateTarget.value = p.type
+  updateFile.value?.click()
+}
+
+async function doUpdate(ev) {
+  err.value = ok.value = ''
+  try {
+    const fd = new FormData()
+    fd.append('file', ev.target.files[0])
+    const r = await fetch(`/api/plugins/${updateTarget.value}/update`, { method: 'POST', body: fd })
+    const j = await r.json()
+    if (!r.ok) throw new Error(j.error?.message ?? `HTTP ${r.status}`)
+    ok.value = `已更新 ${updateTarget.value} → v${j.data.version}`
+    await load()
+  } catch (e) {
+    err.value = String(e.message ?? e)
+  } finally {
+    updateTarget.value = ''
+    ev.target.value = ''
+  }
+}
+
+function open(p) {
+  if (p.has_frontend) window.open(`/apps/${p.type}/`, '_blank')
+}
+</script>
+
+<template>
+  <div class="mgmt">
+    <header>
+      <h2>插件管理</h2>
+      <span class="muted">{{ builtin.length }} 内置 · {{ dynamic.length }} 动态</span>
+      <span class="spacer" />
+      <label class="btn" :class="{ busy: installing }">
+        {{ installing ? '安装中…' : '⊕ 安装插件（zip）' }}
+        <input type="file" accept=".zip" hidden @change="install" />
+      </label>
+      <input ref="fileInput" type="file" accept=".zip" hidden @change="doUpdate" />
+    </header>
+
+    <p v-if="err" class="msg err">✕ {{ err }}</p>
+    <p v-if="ok" class="msg ok">✓ {{ ok }}</p>
+
+    <section v-if="dynamic.length">
+      <h3>动态安装</h3>
+      <div v-for="p in dynamic" :key="p.type" class="card">
+        <span class="st">{{ statusOf(p) }}</span>
+        <span class="name">{{ p.name }}</span>
+        <span class="meta">{{ p.type }} · v{{ p.version || '?' }} · {{ p.backend }}</span>
+        <span class="meta">{{ p.rooms?.length ? `${p.rooms.length} 个房间运行中` : '空闲' }}</span>
+        <span class="spacer" />
+        <button v-if="p.has_frontend" @click="open(p)">打开</button>
+        <button v-if="p.backend === 'subprocess'" @click="pickUpdate(p)">更新</button>
+        <button class="danger" @click="uninstall(p)">卸载</button>
+      </div>
+    </section>
+
+    <section>
+      <h3>编译集成 <span class="muted">随主程序发布，不可卸载</span></h3>
+      <div v-for="p in builtin" :key="p.type" class="card">
+        <span class="st">⚪</span>
+        <span class="name">{{ p.name }}</span>
+        <span class="meta">{{ p.type }} · {{ p.backend.startsWith('builtin:') ? '进程内' : p.backend }}</span>
+        <span class="spacer" />
+        <button v-if="p.has_frontend" @click="open(p)">打开</button>
+      </div>
+    </section>
+    <input ref="updateFile" type="file" accept=".zip" hidden @change="doUpdate" />
+  </div>
+</template>
+
+<style scoped>
+.mgmt {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 20px 16px;
+  color: var(--text);
+}
+header {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+}
+h2 {
+  margin: 0;
+}
+h3 {
+  margin: 18px 0 8px;
+  font-size: 14px;
+}
+.muted {
+  color: var(--muted, #7a7d88);
+  font-size: 12px;
+  font-weight: 400;
+}
+.spacer {
+  flex: 1;
+}
+.btn {
+  background: #3355aa;
+  color: #fff;
+  border-radius: 6px;
+  padding: 6px 14px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.btn.busy {
+  opacity: 0.5;
+}
+.card {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  border: 1px solid var(--border, #2a2c33);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+.name {
+  font-weight: 600;
+}
+.meta {
+  color: var(--muted, #7a7d88);
+  font-size: 12px;
+}
+.st {
+  width: 20px;
+  text-align: center;
+}
+.card button {
+  background: transparent;
+  border: 1px solid var(--border, #33363f);
+  border-radius: 4px;
+  color: inherit;
+  padding: 3px 10px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.card button.danger {
+  color: #ff8080;
+  border-color: #803939;
+}
+.msg {
+  padding: 8px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.msg.err {
+  background: #3a2222;
+  color: #ff9c9c;
+}
+.msg.ok {
+  background: #1f3326;
+  color: #7fd6a0;
+}
+</style>

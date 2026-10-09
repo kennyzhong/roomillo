@@ -207,7 +207,14 @@ function open(a) {
     >
       🖥 Console
     </button>
-    <button class="nav-item disabled" title="管理页随 P4b 落地开放">🧩 插件管理</button>
+    <button
+      class="nav-item"
+      :class="{ active: current === '__plugins' }"
+      title="安装 / 卸载 / 更新动态插件"
+      @click="$emit('open', '__plugins')"
+    >
+      🧩 插件管理
+    </button>
 
     <div class="foot">
       <template v-if="editing">

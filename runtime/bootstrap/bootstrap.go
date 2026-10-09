@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"roomillo/runtime/console"
 	"roomillo/runtime/container"
 	"roomillo/runtime/gate"
+	"roomillo/runtime/plugininstall"
 	"roomillo/runtime/provider/goplugin"
 	"roomillo/sdk/spi"
 	"roomillo/sdk/types"
@@ -35,6 +37,18 @@ type Options struct {
 	// ExeDir 是 Subprocess 插件 exe 所在目录（server：宿主 exe 旁的 plugins/；
 	// desktop：pluginbundle 释放目录）。可为空 = 无子进程插件。
 	ExeDir string
+	// ---- 动态插件（P3，DYNAMIC-PLUGINS-PLAN §6；desktop 默认开、server 默认关）----
+	// DynamicDir 是动态安装区（installed/）。空 = 不启用。
+	DynamicDir string
+	// StagingDir 是上传/解压中转目录（空则用 DynamicDir 同级 staging/）。
+	StagingDir string
+	// EnableDynamicInstall 开启管理写操作（安装/卸载/更新）与启动扫描；
+	// Console 观测不受影响（日志只读）。
+	EnableDynamicInstall bool
+	// MaxUploadBytes 上传 zip 上限（默认 256MiB）。
+	MaxUploadBytes int64
+	// HostVersion 宿主版本号（min_host_version 校验用）。
+	HostVersion string
 }
 
 // apiMaxBodyBytes 插件 API 面请求体上限（8MiB，量级参考 diwan updatelog 帧；
@@ -49,13 +63,37 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 	bus := console.New(20000)
 	log = slog.New(console.MultiHandler(log.Handler(), bus.SlogHandler("host")))
 
-	cs := container.NewContainerRoom(buildProvider(opts.ExeDir, bus), log)
+	provider := buildProvider(opts.ExeDir, bus)
+	cs := container.NewContainerRoom(provider, log)
 	// 空闲回收（ARCHITECTURE.md §6.2 落地）：最后一名成员离开 10 分钟后自毁。
 	// 子进程插件随 Plugin.Close 退出——进程不再累积。
 	cs.Rooms.SetIdleGrace(10 * time.Minute)
 
 	// 会话认证（系统能力）：HTTP 端点 + gate WS 升级校验
 	sessions := auth.New(auth.NewMemoryStore())
+
+	// 动态插件（P3）：installed/ 扫描即注册表；管理写操作受 EnableDynamicInstall 门禁。
+	var installer *plugininstall.Manager
+	if opts.DynamicDir != "" {
+		staging := opts.StagingDir
+		if staging == "" {
+			staging = filepath.Join(filepath.Dir(opts.DynamicDir), "staging")
+		}
+		installer = plugininstall.New(opts.DynamicDir, staging, log, opts.HostVersion, opts.MaxUploadBytes)
+		installer.SetRuntimeHooks(
+			func(backend string) bool { // 内置引擎判定：注册表里有同名进程内插件
+				for _, r := range spi.All() {
+					if r.PluginName == backend && !r.Subprocess && r.Upstream == "" {
+						return true
+					}
+				}
+				return false
+			},
+			provider.KillPlugin,
+			cs.Rooms.ActiveByType,
+		)
+		installer.Scan() // 启动扫描（D4：合格注册、不合格隔离）
+	}
 
 	mux := http.NewServeMux()
 	sessions.RegisterRoutes(mux, log)
@@ -225,49 +263,187 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 		_, _ = w.Write(resp)
 	})
 
+
+	// 动态插件管理面（P3，DYNAMIC-PLUGINS-PLAN §6）：读开放；写操作受
+	// EnableDynamicInstall 门禁（desktop 默认开、server 默认关，D8）。
+	// 响应走 §3.12 封套（{data} / {error:{code,message}}）。
+	if installer != nil {
+		mux.HandleFunc("/api/plugins", func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := sessions.FromRequest(r); !ok {
+				plugininstall.HTTPError(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+			plugininstall.HTTPData(w, installer.List())
+		})
+		mux.HandleFunc("/api/plugins/install", func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := sessions.FromRequest(r); !ok {
+				plugininstall.HTTPError(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+			if !opts.EnableDynamicInstall {
+				plugininstall.HTTPError(w, http.StatusForbidden, "当前部署未启用动态安装")
+				return
+			}
+			if r.Method != http.MethodPost {
+				plugininstall.HTTPError(w, http.StatusMethodNotAllowed, "POST only")
+				return
+			}
+			if err := r.ParseMultipartForm(32 << 20); err != nil {
+				plugininstall.HTTPError(w, http.StatusBadRequest, "需要 multipart 表单")
+				return
+			}
+			meta := readFormMeta(r)
+			if file, _, err := r.FormFile("file"); err == nil {
+				defer file.Close()
+				mf, err := installer.InstallZip(file, meta)
+				if err != nil {
+					plugininstall.HTTPError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				plugininstall.HTTPData(w, mf)
+				return
+			}
+			// manifest-only（D17，F3 纯壳代理最轻形态）
+			if meta.Type == "" || meta.Name == "" {
+				plugininstall.HTTPError(w, http.StatusBadRequest, "manifest-only 注册需要 type/name 字段")
+				return
+			}
+			upstream := r.FormValue("upstream")
+			if upstream == "" {
+				plugininstall.HTTPError(w, http.StatusBadRequest, "manifest-only 注册需要 upstream URL")
+				return
+			}
+			mf, err := installer.RegisterForm(*meta, upstream)
+			if err != nil {
+				plugininstall.HTTPError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			plugininstall.HTTPData(w, mf)
+		})
+		mux.HandleFunc("/api/plugins/", func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := sessions.FromRequest(r); !ok {
+				plugininstall.HTTPError(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+			// /api/plugins/{type}[/{action}]
+			rest := strings.Trim(strings.TrimPrefix(path.Clean(r.URL.Path), "/api/plugins/"), "/")
+			seg := strings.SplitN(rest, "/", 2)
+			if seg[0] == "" {
+				plugininstall.HTTPError(w, http.StatusNotFound, "need plugin type")
+				return
+			}
+			typeName := seg[0]
+			action := ""
+			if len(seg) > 1 {
+				action = seg[1]
+			}
+			if !opts.EnableDynamicInstall && action != "" {
+				plugininstall.HTTPError(w, http.StatusForbidden, "当前部署未启用动态安装")
+				return
+			}
+			switch {
+			case action == "":
+				for _, info := range installer.List() {
+					if info.Type == typeName {
+						plugininstall.HTTPData(w, info)
+						return
+					}
+				}
+				plugininstall.HTTPError(w, http.StatusNotFound, "插件不存在")
+			case action == "uninstall" && r.Method == http.MethodPost:
+				if err := installer.Uninstall(typeName); err != nil {
+					plugininstall.HTTPError(w, http.StatusConflict, err.Error())
+					return
+				}
+				plugininstall.HTTPData(w, map[string]string{"type": typeName, "status": "uninstalled"})
+			case action == "update" && r.Method == http.MethodPost:
+				if err := r.ParseMultipartForm(32 << 20); err != nil {
+					plugininstall.HTTPError(w, http.StatusBadRequest, "需要 multipart 表单")
+					return
+				}
+				file, _, err := r.FormFile("file")
+				if err != nil {
+					plugininstall.HTTPError(w, http.StatusBadRequest, "需要 zip 文件字段 file")
+					return
+				}
+				defer file.Close()
+				mf, err := installer.Update(typeName, file)
+				if err != nil {
+					plugininstall.HTTPError(w, http.StatusConflict, err.Error())
+					return
+				}
+				plugininstall.HTTPData(w, mf)
+			default:
+				plugininstall.HTTPError(w, http.StatusNotFound, "unknown action")
+			}
+		})
+	}
+
 	// 前端：shell（/）与插件（/apps/<type>/）。WebDir 为 shell 开发热更时替代。
 	shellFS := fs.FS(shellSub(static, opts.WebDir))
 	mux.Handle("/", spaHandler(shellFS))
 
-	mux.Handle("/apps/", appsHandler(appsSub(static)))
+	// /apps/<type>/ 两级来源：动态安装目录优先（overlay），embed 兜底（D7）。
+	var appRoots []fs.FS
+	if opts.DynamicDir != "" {
+		appRoots = append(appRoots, os.DirFS(opts.DynamicDir))
+	}
+	appRoots = append(appRoots, appsSub(static))
+	mux.Handle("/apps/", appsHandler(appRoots...))
 
 	return mux
 }
 
 // buildProvider 按 Recipe 声明组装 Provider：Subprocess 插件走 goplugin
-// 子进程，其余走 Local（spi 注册表工厂）——registry 里手写的 providerRouter
-// 由此消失，"插件跑在哪"完全由插件自己的 Recipe 声明决定。
-func buildProvider(exeDir string, sink *console.Bus) types.Provider {
-	sub := map[string]bool{}
-	for _, r := range spi.All() {
-		if r.Subprocess {
-			sub[r.PluginName] = true
-		}
-	}
-	if len(sub) == 0 {
-		return spi.NewProvider()
-	}
-	return &providerRouter{gp: goplugin.New(exeDir, sink), local: spi.NewProvider(), sub: sub}
+// 子进程，其余走 Local（spi 注册表工厂）。Subprocess 判定**即时查注册表**
+//（D6：动态安装/卸载免重启生效）；router 引用保留供卸载杀子进程。
+func buildProvider(exeDir string, sink *console.Bus) *providerRouter {
+	return &providerRouter{gp: goplugin.New(exeDir, sink), local: spi.NewProvider()}
 }
 
 type providerRouter struct {
 	gp    *goplugin.GoPlugin
 	local types.Provider
-	sub   map[string]bool
+}
+
+func (r *providerRouter) subprocessByName(name string) bool {
+	for _, rec := range spi.All() {
+		if rec.PluginName == name {
+			return rec.Subprocess
+		}
+	}
+	return false
 }
 
 func (r *providerRouter) Instantiate(name string) (types.Plugin, error) {
-	if r.sub[name] {
+	if r.subprocessByName(name) {
 		return r.gp.Instantiate(name)
 	}
 	return r.local.Instantiate(name)
 }
+
+// KillPlugin 杀掉某插件全部子进程实例（动态插件卸载，DYNAMIC-PLUGINS-PLAN §7）。
+func (r *providerRouter) KillPlugin(name string) { r.gp.KillByName(name) }
 
 func (r *providerRouter) Close() error {
 	if r.gp != nil {
 		return r.gp.Close()
 	}
 	return nil
+}
+
+
+// readFormMeta 从 multipart 表单提取 meta 字段（无 manifest 包/manifest-only 的可编辑参数）。
+func readFormMeta(r *http.Request) *plugininstall.FormMeta {
+	meta := &plugininstall.FormMeta{}
+	if raw := r.FormValue("meta"); raw != "" {
+		_ = json.Unmarshal([]byte(raw), meta)
+		return meta
+	}
+	meta.Type = r.FormValue("type")
+	meta.Name = r.FormValue("name")
+	meta.Backend = r.FormValue("backend")
+	return meta
 }
 
 // writeSSE 写一条 Server-Sent Event；comment=true 时输出注释行（用于立即冲开响应头）。
@@ -359,7 +535,7 @@ func spaHandler(dist fs.FS) http.Handler {
 // /apps/<type>/ 深路由回落到该插件自己的 index.html，互相不串。
 // 注意：不用 http.FileServer——它对 /index.html 结尾的路径会强制 301 回目录，
 // 在 /apps/<type>/ 前缀下会形成循环。这里用 ServeContent 直出。
-func appsHandler(root fs.FS) http.Handler {
+func appsHandler(roots ...fs.FS) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		setStaticHeaders(w)
 		p := strings.Trim(strings.TrimPrefix(path.Clean(r.URL.Path), "/apps/"), "/")
@@ -368,56 +544,64 @@ func appsHandler(root fs.FS) http.Handler {
 			return
 		}
 		seg := strings.SplitN(p, "/", 2)
-		app := seg[0]
-		rest := ""
+		app, rest := seg[0], ""
 		if len(seg) > 1 {
 			rest = seg[1]
 		}
-		if _, err := fs.Stat(root, app); err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		target := app
-		if rest != "" {
-			target = app + "/" + rest
-		}
-		st, err := fs.Stat(root, target)
-		if err != nil {
-			if rest == "" || path.Ext(rest) != "" {
-				http.NotFound(w, r)
-				return
+		// overlay（D7）：多来源依次探测——动态安装目录优先，embed 兜底
+		for _, root := range roots {
+			if root == nil {
+				continue
 			}
-			target = app + "/index.html" // 该插件自己的 SPA 兜底
-			st, err = fs.Stat(root, target)
-			if err != nil {
-				http.NotFound(w, r)
+			if serveAppRoot(w, r, root, app, rest) {
 				return
 			}
 		}
-		if st.IsDir() {
-			target = path.Join(target, "index.html")
-			if st, err = fs.Stat(root, target); err != nil {
-				http.NotFound(w, r)
-				return
-			}
-		}
-		if ct, ok := mimeByExt[strings.ToLower(path.Ext(target))]; ok {
-			w.Header().Set("Content-Type", ct)
-		}
-		if strings.EqualFold(path.Ext(target), ".html") {
-			w.Header().Set("Cache-Control", "no-cache") // 入口 HTML 不缓存
-		}
-		f, err := root.Open(target)
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		defer f.Close()
-		rs, ok := f.(io.ReadSeeker)
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		http.ServeContent(w, r, path.Base(target), st.ModTime(), rs)
+		http.NotFound(w, r)
 	})
+}
+
+// serveAppRoot 从单一来源伺服一个 app 子树；命中并写出返回 true。
+func serveAppRoot(w http.ResponseWriter, r *http.Request, root fs.FS, app, rest string) bool {
+	if _, err := fs.Stat(root, app); err != nil {
+		return false // 该来源无此 app → 换下一来源
+	}
+	target := app
+	if rest != "" {
+		target = app + "/" + rest
+	}
+	st, err := fs.Stat(root, target)
+	if err != nil {
+		if rest == "" || path.Ext(rest) != "" {
+			return false
+		}
+		target = app + "/index.html" // 该插件自己的 SPA 兜底
+		st, err = fs.Stat(root, target)
+		if err != nil {
+			return false
+		}
+	}
+	if st.IsDir() {
+		target = path.Join(target, "index.html")
+		if st, err = fs.Stat(root, target); err != nil {
+			return false
+		}
+	}
+	if ct, ok := mimeByExt[strings.ToLower(path.Ext(target))]; ok {
+		w.Header().Set("Content-Type", ct)
+	}
+	if strings.EqualFold(path.Ext(target), ".html") {
+		w.Header().Set("Cache-Control", "no-cache") // 入口 HTML 不缓存
+	}
+	f, err := root.Open(target)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	rs, ok := f.(io.ReadSeeker)
+	if !ok {
+		return false
+	}
+	http.ServeContent(w, r, path.Base(target), st.ModTime(), rs)
+	return true
 }

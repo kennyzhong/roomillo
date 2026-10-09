@@ -20,6 +20,7 @@ type PluginConfig struct {
 // RoomConfig 是创建 Room 的完整配置（设计文档 4.3）。
 type RoomConfig struct {
 	ID          string
+	Type        string // 房间类型（Recipe.Type；卸载检查按此聚类）
 	Plugins     []PluginConfig
 	Features    []string
 	MailboxSize int
@@ -84,9 +85,11 @@ func (ps *PluginServer) newRoom(cfg RoomConfig) (*room, error) {
 	for _, fname := range cfg.Features {
 		ff, ok := ps.features[fname]
 		if !ok {
-			// spi 兜底：插件包 init 自注册的 Feature 工厂（"import 即注册"路径）
+			// spi 兜底：插件包 init 自注册的 Feature 工厂（"import 即注册"路径）。
+			// 跳过 NewFeature 为 nil 的配方（动态 F1+引擎配方 FeatureName 指向
+			// builtin 引擎，工厂必须取自引擎自身配方——D12）。
 			for _, r := range spi.All() {
-				if r.FeatureName == fname {
+				if r.FeatureName == fname && r.NewFeature != nil {
 					ff = r.NewFeature
 					ok = true
 					break
@@ -129,6 +132,7 @@ func (ps *PluginServer) setIdlePolicy(grace time.Duration, onDestroy func(roomID
 type RoomManager struct {
 	mu         sync.RWMutex
 	rooms      map[string]types.Room
+	typeNames  map[string]string // roomID → Recipe.Type（ActiveByType 聚类用）
 	ps         *PluginServer
 	log        *slog.Logger
 	idleGrace  time.Duration // 空闲回收宽限期（0 = 常驻，PoC 兼容）
@@ -138,7 +142,24 @@ func NewManager(ps *PluginServer, log *slog.Logger) *RoomManager {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &RoomManager{rooms: map[string]types.Room{}, ps: ps, log: log}
+	return &RoomManager{rooms: map[string]types.Room{}, typeNames: map[string]string{}, ps: ps, log: log}
+}
+
+// ActiveByType 返回某类型下当前存活的 room id 列表（卸载前的活跃检查，D6）。
+// 存活判据 = 仍在 Manager 注册表内（自毁/关闭时摘除）。
+func (m *RoomManager) ActiveByType(typeName string) []string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := []string{}
+	for id, t := range m.typeNames {
+		if t != typeName {
+			continue
+		}
+		if _, ok := m.rooms[id]; ok {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // SetIdleGrace 启用空闲回收：最后一个成员离开 roomID 后宽限 grace 仍无人加入
@@ -175,6 +196,7 @@ func (m *RoomManager) GetOrCreate(cfg RoomConfig) (types.Room, error) {
 			target, ok := m.rooms[roomID]
 			if ok {
 				delete(m.rooms, roomID)
+				delete(m.typeNames, roomID)
 			}
 			m.mu.Unlock()
 			if qr, ok := target.(interface {
@@ -196,6 +218,9 @@ func (m *RoomManager) GetOrCreate(cfg RoomConfig) (types.Room, error) {
 		return nil, err
 	}
 	m.rooms[cfg.ID] = room
+	if cfg.Type != "" {
+		m.typeNames[cfg.ID] = cfg.Type
+	}
 	m.log.Info("room created", "room", cfg.ID)
 	return room, nil
 }
@@ -216,6 +241,7 @@ func (m *RoomManager) Destroy(id string) error {
 		return nil
 	}
 	delete(m.rooms, id)
+	delete(m.typeNames, id)
 	return r.Close()
 }
 
@@ -238,6 +264,7 @@ func (m *RoomManager) Api(roomID, typeName, identity string, ctx context.Context
 	}
 	roomIface, err := m.GetOrCreate(RoomConfig{
 		ID:       roomID,
+		Type:     recipe.Type,
 		Plugins:  []PluginConfig{{Name: recipe.PluginName}},
 		Features: []string{recipe.FeatureName},
 	})

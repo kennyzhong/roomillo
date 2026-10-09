@@ -23,32 +23,41 @@ import (
 // Gate 把 WS 连接变成 Room 成员。
 // PoC 约定：一条连接只加入一个 Room；首帧必须是
 // {"feature":"container","op":"join","payload":{"room":"...","type":"..."}}。
-// type 决定房间的插件/Feature 配方（缺省 doc）——配方表来自 spi 注册
-// （"import 即注册"），gate 不认识任何具体插件。
+// type 决定房间的插件/Feature 配方（缺省 doc）——配方来自 spi 注册表
+// **即时查询**（动态插件安装/卸载免重启生效，DYNAMIC-PLUGINS-PLAN D6），
+// gate 不认识任何具体插件。
 type Gate struct {
-	cs      *container.ContainerRoom
-	auth    *auth.Manager
-	recipes map[string]container.RoomConfig // type → 配方（New 时从 spi 快照）
-	log     *slog.Logger
-	nextID  atomic.Uint64
+	cs     *container.ContainerRoom
+	auth   *auth.Manager
+	log    *slog.Logger
+	nextID atomic.Uint64
 }
 
 func New(cs *container.ContainerRoom, log *slog.Logger, auth *auth.Manager) *Gate {
 	if log == nil {
 		log = slog.Default()
 	}
-	recipes := map[string]container.RoomConfig{}
+	return &Gate{cs: cs, auth: auth, log: log}
+}
+
+// configFor 按 Type 即时查注册表组装 RoomConfig。
+// 跳过：Upstream 代理插件（数据面在上游，HTTP 由 proxy 层接管）与
+// backend=none 纯前端配方（PluginName 为空——只有入口与前端，无 Room）。
+func (g *Gate) configFor(typeName string) (container.RoomConfig, bool) {
 	for _, r := range spi.All() {
-		if r.Upstream != "" {
-			// 代理插件：数据面在 upstream，本进程无 Room——HTTP 面由 proxy 层接管
+		if r.Type != typeName {
 			continue
 		}
-		recipes[r.Type] = container.RoomConfig{
+		if r.Upstream != "" || r.PluginName == "" {
+			return container.RoomConfig{}, false
+		}
+		return container.RoomConfig{
+			Type:     r.Type,
 			Plugins:  []container.PluginConfig{{Name: r.PluginName}},
 			Features: []string{r.FeatureName},
-		}
+		}, true
 	}
-	return &Gate{cs: cs, auth: auth, recipes: recipes, log: log}
+	return container.RoomConfig{}, false
 }
 
 func (g *Gate) Handler() http.Handler {
@@ -98,7 +107,7 @@ func (g *Gate) serveWS(w http.ResponseWriter, r *http.Request) {
 	if jr.Type == "" {
 		jr.Type = "doc" // 缺省类型
 	}
-	cfg, ok := g.recipes[jr.Type]
+	cfg, ok := g.configFor(jr.Type)
 	if !ok {
 		writeEnv(r.Context(), conn, errorEnv(env, types.ErrCodeBadRequest, "unknown room type: "+jr.Type))
 		return

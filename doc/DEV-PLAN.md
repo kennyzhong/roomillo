@@ -44,18 +44,30 @@ P6 签名/headless：持续后置（不排期）
 > 浏览器实测：来源树 host/room/chat-1/room/d1、级别过滤、置顶/改名"数据底座"/折叠/重载持久化。
 > 备注：goplugin 来源仅在子进程有 stderr 输出时出现（安静插件无行不注册——符合"出现过的来源"语义）。
 
-## 3. 批次 2：动态安装主线（~4 天）
+## 3. 批次 2：动态安装主线（~4 天）✅ 后端+管理页精简版完成 2026-10-09（代码未提交）
 
 顺序：P1 契约层 → P2 引擎层 → P3 安装面 → P4b 管理页 → P4c 安装向导 → P5 打包工具。
 （细节见 DYNAMIC-PLUGINS-PLAN §8；P4 页面拆分见 PLUGIN-CONSOLE-DESIGN §8。
-P1 含 **存量应用适配样例**（§13/D22：core sdk-free 两 main 布局经动态安装跑通）——
+P1 含 **存量应用适配样例**（§13/D22：core sdk-free 两 main 经动态安装跑通）——
 这是"存量 go backend + vue/react 轻松融入"的机制验证。）
 
-**关键验收**：
-- 拖**无 manifest 纯前端 zip** → 自动生成 id/名称（可编辑）→ 免重启入口出现 → iframe 打开（F1 形态闭环）
-- 子进程包（diwansheets 式）安装 → join/echo 往返（F2）；backend=innerdb 纯前端包 set/get/sync 可用（F1+）
-- type 冲突/协议失配拒绝且回滚；卸载等空闲自动续；提交前 gen 还原默认版
-- P5：`pluginpack` 打一个样例 zip 走完安装全链路 + PLUGIN-GUIDE"路线 C"章
+**完成记录**：
+- P1 ✅ `sdk/manifest`（严格解析/三档 backend 校验/autogen id 小写）、`sdk/spi`（RegisterDynamic/
+  Unregister/ExePath）、`sdk/dynamic` 通用 kit（插件侧 Server+写泵+Push；宿主侧 Stub/
+  RemotePlugin/RemoteFeature）；`examples/legacyapp` 适配器样例（core sdk-free 两 main）
+- P2 ✅ gate 即时查+backend:none 守卫；providerRouter/gate 去快照；goplugin ExePath+KillByName；
+  container typeNames+ActiveByType；bootstrap Options{DynamicDir/EnableDynamicInstall/
+  MaxUploadBytes/HostVersion}+overlay FS+启动扫描+管理路由五条（§3.12 封套）
+  - 修复：spi 兜底工厂跳过 NewFeature=nil 配方（动态 F1+引擎 join panic）
+- P3 ✅ `runtime/plugininstall`（草案 internal/ 因模块边界挪 runtime——已记 deviation）
+- P4b/c ✅ 精简版 PluginManageView（分组列表/安装/卸载/更新/状态灯/活跃房间）
+- P5 ◐ pluginpack 工具 ✓；GUIDE 路线 C 章节待写
+- 遗留（下一批）：动态多插件 Recipe（Recipe.Plugins 列表化，F2+引擎组合，关联 #3）；
+  管理页抽屉/拖拽向导 polish；e2e 卸载/更新回归
+
+**关键验收（实测）**：curl 安装 F1 无 manifest 包（autogen id 赤金哨站+前端 200）、
+F1+innerdb（join set/get）、F2 legacy_app（join/add/changed 推送/value）全部 e2e 绿；
+重复安装冲突拒绝；卸载成功/manifest-only 注册（ext_app）✓。
 
 ## 4. 批次 3：Upstream + 身份源（~2.5 天，可与批次 2 并行）
 

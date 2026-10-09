@@ -42,6 +42,10 @@ type Recipe struct {
 	// NewRemote 把 dispense 得到的 RPC 客户端包装成 types.Plugin——只有插件
 	// 包自己知道自己的数据接口（如 sheets.Core），远程包装与崩溃重试都归它。
 	NewRemote func(raw any, ctl RemoteControl) types.Plugin
+
+	// ExePath 是子进程 exe 的绝对路径（动态安装插件用，DYNAMIC-PLUGINS-PLAN D5）。
+	// 空 = 既有语义：provider exeDir 下的 <PluginName>.exe。
+	ExePath string
 }
 
 // RemoteControl 是宿主交给远程插件包装层的子进程控制柄。
@@ -60,14 +64,39 @@ var (
 // 重复的 Type 直接 panic：Type 冲突必须在构建期（registry-probe）暴露，
 // 而不是运行时静默吃掉后注册的插件。
 func Register(r Recipe) {
+	if err := RegisterDynamic(r); err != nil {
+		panic(err.Error())
+	}
+}
+
+// RegisterDynamic 运行时注册（动态插件安装，DYNAMIC-PLUGINS-PLAN D6）：
+// 与 Register 的差异是冲突返回 error 而非 panic——安装期冲突是用户可见的
+// 可恢复错误（换 type 或先卸载）。允许 PluginName 为空的"静态配方"
+//（backend=none 纯前端：只有入口与前端，无 Room）。
+func RegisterDynamic(r Recipe) error {
 	mu.Lock()
 	defer mu.Unlock()
 	for _, existing := range all {
 		if existing.Type == r.Type {
-			panic(fmt.Sprintf("spi: 房间类型 %q 已被插件 %q 注册，冲突注册者 %q", r.Type, existing.PluginName, r.PluginName))
+			return fmt.Errorf("spi: 房间类型 %q 已被插件 %q 注册，冲突注册者 %q", r.Type, existing.PluginName, r.PluginName)
 		}
 	}
 	all = append(all, r)
+	return nil
+}
+
+// Unregister 按 Type 注销（动态插件卸载）。返回是否发生注销。
+// 调用方须保证该 Type 无活跃 Room（容器 ActiveByType 检查）。
+func Unregister(typeName string) bool {
+	mu.Lock()
+	defer mu.Unlock()
+	for i, r := range all {
+		if r.Type == typeName {
+			all = append(all[:i], all[i+1:]...)
+			return true
+		}
+	}
+	return false
 }
 
 // All 返回全部已注册配方，按 Type 排序保证稳定。

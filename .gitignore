@@ -11,3 +11,6 @@ go.work
 go.work.sum
 dist/
 /rtdb.db
+installed/
+staging/
+sdk/cmd/pluginpack/
