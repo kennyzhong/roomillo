@@ -71,6 +71,8 @@ func (g *Gate) serveWS(w http.ResponseWriter, r *http.Request) {
 	if g.auth != nil {
 		if _, ok := g.auth.FromRequest(r); !ok {
 			if _, ok := g.auth.Validate(r.URL.Query().Get("ticket")); !ok {
+				// 不再静默：前端只见"连接已关闭"，这里留下服务端一侧的因
+				g.log.Warn("gate: ws 鉴权失败（401）", "remote", r.RemoteAddr)
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
@@ -83,6 +85,7 @@ func (g *Gate) serveWS(w http.ResponseWriter, r *http.Request) {
 		InsecureSkipVerify: true,
 	})
 	if err != nil {
+		g.log.Warn("gate: ws 升级失败", "remote", r.RemoteAddr, "err", err)
 		return
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
@@ -90,9 +93,11 @@ func (g *Gate) serveWS(w http.ResponseWriter, r *http.Request) {
 	// 首帧：选房
 	env, err := readEnv(r.Context(), conn)
 	if err != nil {
+		g.log.Warn("gate: 首帧读取失败（连接中断/超时）", "remote", r.RemoteAddr, "err", err)
 		return
 	}
 	if env.Feature != "container" || env.Op != "join" {
+		g.log.Warn("gate: 首帧不是 container/join", "remote", r.RemoteAddr, "feature", env.Feature, "op", env.Op)
 		writeEnv(r.Context(), conn, errorEnv(env, types.ErrCodeBadRequest, "first frame must be container/join"))
 		return
 	}
@@ -101,6 +106,7 @@ func (g *Gate) serveWS(w http.ResponseWriter, r *http.Request) {
 		Type string `json:"type"`
 	}
 	if err := json.Unmarshal(env.Payload, &jr); err != nil || jr.Room == "" {
+		g.log.Warn("gate: join 帧载荷非法", "remote", r.RemoteAddr, "err", err)
 		writeEnv(r.Context(), conn, errorEnv(env, types.ErrCodeBadRequest, "join: need {room,type?}"))
 		return
 	}
@@ -109,6 +115,7 @@ func (g *Gate) serveWS(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg, ok := g.configFor(jr.Type)
 	if !ok {
+		g.log.Warn("gate: join 拒绝——unknown room type", "remote", r.RemoteAddr, "room", jr.Room, "type", jr.Type)
 		writeEnv(r.Context(), conn, errorEnv(env, types.ErrCodeBadRequest, "unknown room type: "+jr.Type))
 		return
 	}
@@ -116,6 +123,7 @@ func (g *Gate) serveWS(w http.ResponseWriter, r *http.Request) {
 
 	room, err := g.cs.GetOrCreate(cfg)
 	if err != nil {
+		g.log.Error("gate: 房间创建失败", "room", jr.Room, "type", jr.Type, "err", err)
 		writeEnv(r.Context(), conn, errorEnv(env, types.ErrCodeInternal, err.Error()))
 		return
 	}
@@ -134,9 +142,11 @@ func (g *Gate) serveWS(w http.ResponseWriter, r *http.Request) {
 	for {
 		env, err := readEnv(r.Context(), conn)
 		if err != nil {
+			g.log.Info("gate: ws 读循环退出（连接关闭）", "member", m.ID(), "room", jr.Room, "err", err)
 			return
 		}
 		if err := room.Submit(m.ID(), env); err != nil {
+			g.log.Warn("gate: mailbox 投递失败", "member", m.ID(), "room", jr.Room, "err", err)
 			writeEnv(r.Context(), conn, errorEnv(env, types.ErrCodeMailboxFull, err.Error()))
 		}
 	}
