@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -62,6 +63,14 @@ type Options struct {
 // apiMaxBodyBytes 插件 API 面请求体上限（8MiB，量级参考 diwan updatelog 帧；
 // ARCHITECTURE.md §4.5：per-type 可调留给插件侧）。
 const apiMaxBodyBytes = 8 << 20
+
+// pluginListEntry 是管理列表条目：注册表 Info + 进程观测摘要（行内直读，
+// 免 N+1 详情拉取）。Procs 只含子进程实例；upstream 端口来自注册的 URL。
+type pluginListEntry struct {
+	plugininstall.Info
+	Procs []goplugin.ProcStatus `json:"procs,omitempty"`
+	Port  string               `json:"port,omitempty"`
+}
 
 // BuildHandler 组装全部路由。
 // static 是前端产物根（shell/、apps/<type>/ 两棵子树），由调用方提供。
@@ -421,7 +430,25 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 				plugininstall.HTTPError(w, http.StatusUnauthorized, "unauthorized")
 				return
 			}
-			plugininstall.HTTPData(w, installer.List())
+			// 列表混入进程观测摘要（管理页行内直读：pid/内存/CPU/存活）与
+			// upstream 端口——结构性信息，rtdb 内容与任务内容不在此展示。
+			infos := installer.List()
+			out := make([]pluginListEntry, 0, len(infos))
+			for _, info := range infos {
+				e := pluginListEntry{Info: info, Procs: provider.ProcInfo(info.Type)}
+				if info.Upstream != "" {
+					if u, err := url.Parse(info.Upstream); err == nil {
+						e.Port = u.Port()
+						if e.Port == "" && u.Scheme == "https" {
+							e.Port = "443"
+						} else if e.Port == "" && u.Scheme == "http" {
+							e.Port = "80"
+						}
+					}
+				}
+				out = append(out, e)
+			}
+			plugininstall.HTTPData(w, out)
 		})
 		mux.HandleFunc("/api/plugins/install", func(w http.ResponseWriter, r *http.Request) {
 			if _, ok := sessions.FromRequest(r); !ok {

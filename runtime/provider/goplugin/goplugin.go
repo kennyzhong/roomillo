@@ -124,12 +124,14 @@ type ProcStatus struct {
 	Restarts        int     `json:"restarts"`
 	Exited          bool    `json:"exited"`
 	WorkingSetBytes uint64  `json:"working_set_bytes"`
+	PrivateBytes    uint64  `json:"private_bytes"`
 	CpuSec          float64 `json:"cpu_sec"`
 }
 
 // ProcMetrics 是单进程资源指标（内存/ CPU 时间），平台相关采样见 metrics_*.go。
 type ProcMetrics struct {
 	WorkingSetBytes uint64
+	PrivateBytes    uint64
 	CpuSec          float64
 }
 
@@ -149,8 +151,9 @@ func (g *GoPlugin) ProcInfo(name string) []ProcStatus {
 		}
 		m, merr := procMetricsByPid(pid)
 		if merr != nil {
-			slog.Warn("goplugin: 进程指标采样失败", "pid", pid, "err", merr)
-			m = ProcMetrics{} // 采样失败降级为零值（进程可能刚退出）
+			// 常见于进程刚退出（管理页 10s 轮询会反复采样）——降级零值即可
+			slog.Debug("goplugin: 进程指标采样失败", "pid", pid, "err", merr)
+			m = ProcMetrics{}
 		}
 		out = append(out, ProcStatus{
 			Pid:             pid,
@@ -158,6 +161,7 @@ func (g *GoPlugin) ProcInfo(name string) []ProcStatus {
 			Restarts:        p.restarts,
 			Exited:          p.client.Exited(),
 			WorkingSetBytes: m.WorkingSetBytes,
+			PrivateBytes:    m.PrivateBytes,
 			CpuSec:          m.CpuSec,
 		})
 	}
