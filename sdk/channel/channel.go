@@ -27,6 +27,11 @@ const (
 	// D1b 插件 API 面（payload = [2字节 type][protobuf]，见 ARCHITECTURE §4.5）。
 	FrameAPIReq  = "API_REQ"
 	FrameAPIResp = "API_RESP"
+
+	// C1 跨进程对应物（dynamic kit）：定向单播帧。
+	// payload = JSON {"members":[成员ID…],"env":{…Envelope JSON}}——
+	// 宿主解出后经 ctx.Notify 只投列出的成员；旧宿主遇未知帧型忽略（前向兼容）。
+	FrameNotify = "NOTIFY"
 )
 
 // sendBuf 写泵队列深度。Room Actor 串行调用下在途 ≤1；D1b API 面并发后

@@ -107,6 +107,17 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 		w.WriteHeader(http.StatusOK)
 	})
 
+	// /api/* 未匹配路径兜底：JSON 404，绝不落 SPA HTML（对齐 diwan 01 §4.5——
+	// "API 404 被当成功"是一类真实事故；最长前缀匹配不会遮蔽上面已注册的具体路由）。
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error": map[string]any{"code": "not_found", "message": "unknown api path: " + r.URL.Path},
+			"time":  time.Now().Unix(),
+		})
+	})
+
 	// WS 连接配置：server 模式空 wsBase（前端用 location.host + cookie）；
 	// desktop 模式下发回环地址 + 会话票据（gate 以 ?ticket= 校验）。
 	mux.HandleFunc("/api/ws-config", func(w http.ResponseWriter, r *http.Request) {

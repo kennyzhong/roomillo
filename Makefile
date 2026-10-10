@@ -5,7 +5,7 @@ SHELL := /bin/sh
 GO      ?= go
 BIN_DIR := bin
 
-.PHONY: default install frontend gen probe server desktop plugins build work dev-server run test smoke clean help
+.PHONY: default install frontend gen probe server desktop plugins build work dev-server run test smoke kill clean help
 
 default: build
 
@@ -81,6 +81,17 @@ smoke: server
 	sleep 3
 	$(GO) test -run "Smoke" -v ./e2e
 	taskkill //F //IM roomillo-server.exe 2>/dev/null || true
+
+# kill 杀掉宿主与全部插件子进程（开发期清理）——孤儿插件进程会锁住
+# bin/plugins/<名>.exe，让 make plugins/build 报 "being used by another process"。
+# 注意插件子进程的 exe 名 = cmd 目录名去 -plugin（与宿主进程名不同，要分开杀）。
+kill:
+	-@taskkill //F //IM roomillo-server.exe 2>/dev/null || true
+	-@taskkill //F //IM roomillo-desktop.exe 2>/dev/null || true
+	-@taskkill //F //IM legacyapp-server.exe 2>/dev/null || true
+	@for exe in $$(grep -E '^[^#]*exe=' plugins.lock | awk '{print $$2}' | sed 's/exe=//'); do 		name=$$(basename $$exe | sed 's/-plugin$$//'); 		taskkill //F //IM $$name.exe 2>/dev/null || true; 	done
+	-@taskkill //F //IM legacyapp-plugin.exe 2>/dev/null || true
+	@echo "kill: 宿主与插件子进程已清理"
 
 clean:
 	rm -rf $(BIN_DIR) build

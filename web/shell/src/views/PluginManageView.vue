@@ -12,12 +12,21 @@ const fileInput = ref(null)
 const updateTarget = ref('') // 正在更新的 type
 const updateFile = ref(null)
 
+const disabled = ref(false) // 管理面未注册（端点返回 HTML = 当前部署未启用）
+
 async function load() {
   err.value = ''
   try {
     const r = await fetch('/api/plugins')
+    const ct = r.headers.get('content-type') ?? ''
+    if (!ct.includes('application/json')) {
+      // 端点不存在（HTML 兜底）= 当前部署没有管理面
+      disabled.value = true
+      return
+    }
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     plugins.value = (await r.json()).data ?? []
+    disabled.value = false
   } catch (e) {
     err.value = String(e)
   }
@@ -115,6 +124,10 @@ function open(p) {
 
     <p v-if="err" class="msg err">✕ {{ err }}</p>
     <p v-if="ok" class="msg ok">✓ {{ ok }}</p>
+    <div v-if="disabled" class="msg note">
+      当前部署未注册插件管理面（/api/plugins 不存在）——检查宿主是否配置了
+      DynamicDir / EnableDynamicInstall。
+    </div>
 
     <section v-if="dynamic.length">
       <h3>动态安装</h3>
@@ -228,5 +241,9 @@ h3 {
 .msg.ok {
   background: #1f3326;
   color: #7fd6a0;
+}
+.msg.note {
+  background: #2a2c33;
+  color: #b9bcc7;
 }
 </style>

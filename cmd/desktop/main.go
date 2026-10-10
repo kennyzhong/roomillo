@@ -47,16 +47,28 @@ func main() {
 		}
 	}
 
+	// 动态插件管理（D8：PC 端默认开启）。安装区用 UserConfigDir（Roaming 语义，
+	// 系统清理不动用户数据——§14 拾遗 1）；bundled 释放区留 UserCacheDir。
+	dynamicDir := ""
+	if cfg, err := os.UserConfigDir(); err == nil {
+		dynamicDir = filepath.Join(cfg, "roomillo", "installed")
+	}
+	opts := bootstrap.Options{
+		WebDir:               *webDir,
+		ExeDir:               pluginsDir,
+		HostVersion:          "0.3.0-dev",
+		DynamicDir:           dynamicDir,
+		EnableDynamicInstall: dynamicDir != "",
+		MaxUploadBytes:       256 << 20,
+	}
+
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		log.Error("desktop listen failed", "err", err)
 		return
 	}
-	handler := bootstrap.BuildHandler(log, webassets.FS(), bootstrap.Options{
-		WebDir: *webDir,
-		WSBase: "ws://" + ln.Addr().String(),
-		ExeDir: pluginsDir,
-	})
+	opts.WSBase = "ws://" + ln.Addr().String()
+	handler := bootstrap.BuildHandler(log, webassets.FS(), opts)
 	go func() {
 		if err := http.Serve(ln, handler); err != nil && err != http.ErrServerClosed {
 			log.Error("desktop http server exited", "err", err)

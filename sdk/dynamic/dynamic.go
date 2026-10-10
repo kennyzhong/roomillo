@@ -8,6 +8,8 @@
 //	SYNC_RESP  payload = 应答 Envelope JSON 原文；ErrCode≠0 = 传输/插件级失败
 //	           （业务错误在应答 Envelope.ErrCode 内表达）
 //	BROADCAST  payload = Envelope JSON（插件主动推送，全员扇出；宿主 ctx.Broadcast）
+//	NOTIFY     payload = {"members":[成员ID…],"env":{…Envelope}}（定向单播；
+//	           宿主 ctx.Notify——C1 原语跨进程形态的对应物）
 //	API_REQ/RESP  [2字节 type][protobuf] 字节透传（D1b 契约，宿主不解释）
 //
 // 并发契约（plugin.proto 头注释）不变：Handler.HandleRoom/HandleAPI 在 recv loop
@@ -23,6 +25,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/hashicorp/go-plugin"
 
@@ -87,6 +90,32 @@ func (s *Server) Push(env types.Envelope) {
 		default:
 		}
 	}
+}
+
+// Notify 定向单播（NOTIFY 帧）：宿主侧 ctx.Notify 只投给列出的成员。
+// 无活跃流或队列满即丢弃。这是 C1 定向单播原语在子进程形态的对应物。
+func (s *Server) Notify(memberIDs []string, env types.Envelope) {
+	s.mu.Lock()
+	ch := s.send
+	s.mu.Unlock()
+	if ch == nil {
+		return
+	}
+	payload, err := json.Marshal(map[string]any{"members": memberIDs, "env": env})
+	if err != nil {
+		return
+	}
+	select {
+	case ch <- &pluginv1.Frame{Plugin: s.name, Type: channel.FrameNotify, Payload: payload}:
+	default:
+	}
+}
+
+// After 子进程侧定时器：time.AfterFunc 到点回调（回调里可 Push/Notify——写泵
+// 保证与流有序，无需互斥）。这是宿主 ctx.After 在子进程形态的对应物：
+// 子进程拥有自己的时钟，定时回调不再需要转投宿主 mailbox。
+func (s *Server) After(d time.Duration, fn func()) {
+	time.AfterFunc(d, fn)
 }
 
 // Serve 阻塞运行子进程插件主循环（cmd/plugin/main.go 一行调用）。

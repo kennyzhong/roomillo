@@ -6,6 +6,7 @@ package dynamic
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	pluginv1 "roomillo/sdk/proto"
@@ -71,11 +72,23 @@ func (r *RemotePlugin) open() (*channel.Session, error) {
 		return nil, fmt.Errorf("dynamic: 打开通道流: %w", err)
 	}
 	s := channel.Start(stream, func(f *pluginv1.Frame) {
-		if f.Type != channel.FrameBroadcast && f.Type != channel.FrameUpdate || r.ctx == nil {
+		if r.ctx == nil {
 			return
 		}
-		if env, err := unmarshalEnv(f.Payload); err == nil {
-			r.ctx.Broadcast(env, "") // 全员扇出（含发起者；插件侧按事件语义自行去重）
+		switch f.Type {
+		case channel.FrameBroadcast, channel.FrameUpdate:
+			if env, err := unmarshalEnv(f.Payload); err == nil {
+				r.ctx.Broadcast(env, "") // 全员扇出（含发起者；插件侧按事件语义自行去重）
+			}
+		case channel.FrameNotify:
+			// C1 跨进程对应物：{members, env} → ctx.Notify 定向单播
+			var n struct {
+				Members []string       `json:"members"`
+				Env     types.Envelope `json:"env"`
+			}
+			if err := json.Unmarshal(f.Payload, &n); err == nil && len(n.Members) > 0 {
+				r.ctx.Notify(n.Members, n.Env)
+			}
 		}
 	})
 	if _, err := s.Call(context.Background(), &pluginv1.Frame{Plugin: r.name, Type: channel.FrameInit}); err != nil {
@@ -187,3 +200,21 @@ func (f *RemoteFeature) Handle(from string, env types.Envelope) (*types.Envelope
 }
 
 var _ types.Feature = (*RemoteFeature)(nil)
+
+
+// SubprocessRecipe 返回动态子进程插件的通用 Recipe（编译期装配与
+// plugininstall 动态装配共用同一构造）。ExePath 留空 = 宿主 exeDir/<name>.exe
+// （bin/plugins/ 平铺惯例）；动态安装路径由 plugininstall 填 ExePath。
+func SubprocessRecipe(typeName, displayName string) spi.Recipe {
+	return spi.Recipe{
+		Type: typeName, DisplayName: displayName,
+		PluginName: typeName, FeatureName: typeName,
+		Subprocess: true,
+		Handshake:  Handshake,
+		NewRPCStub: func() any { return &Stub{} },
+		NewRemote: func(raw any, ctl spi.RemoteControl) types.Plugin {
+			return NewRemote(raw, ctl, typeName)
+		},
+		NewFeature: func() types.Feature { return NewFeature(typeName) },
+	}
+}
