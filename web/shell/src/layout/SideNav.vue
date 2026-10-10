@@ -215,6 +215,14 @@ function open(a) {
     >
       🧩 插件管理
     </button>
+    <button
+      class="nav-item"
+      :class="{ active: current === '__jobs' }"
+      title="宿主后台任务"
+      @click="$emit('open', '__jobs')"
+    >
+      ⏳ 任务
+    </button>
 
     <div class="foot">
       <template v-if="editing">

@@ -155,6 +155,7 @@ UserCacheDir()/roomillo/
 |---|---|
 | `GET /api/plugins` | 全量列表：编译集成（source=builtin）+ 已安装（source=dynamic，含 version/path/installed_at），供管理页与 /api/apps 区分来源 |
 | `GET /api/plugins/{type}` | 详情：manifest + 安装状态 + 活跃 Room 数 |
+| `POST /api/plugins/{type}/rename` | **装后改名**（D13 补充，2026-10-10）：编辑动态插件 manifest 的 display_name（白名单字段——仅身份展示，不触形态/入口/权限）+ 重注册（无 Room 形态秒生效）；UTF-8 非法字节拒绝（fail-closed，不静默替换）。与侧边栏本机标签（P7）分层：manifest 名全局，标签本机 |
 | `POST /api/plugins/install` | multipart zip 上传（无 manifest 包可附带 `meta` 表单字段：id/name/backend，服务端生成 manifest 落包）→ 校验 → 原子落位 installed/<type>/ → RegisterDynamic → 返回 manifest。**同 type 重装 = 409**（先卸载再装，保持幂等简单） |
 | `POST /api/plugins/{type}/uninstall` | 活跃 Room 检查（有则 409 + 列出 room id）→ Unregister → 杀子进程（goplugin.Close by-name）→ 删目录 |
 | `POST /api/plugins/{type}/update` | 上传新 zip → 同套校验 + 版本必须大于现装（三段 semver）→ 等价"卸载+安装"（目录替换原子化） |

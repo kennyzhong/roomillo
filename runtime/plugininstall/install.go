@@ -22,6 +22,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"unicode/utf8"
 	"time"
 
 	"roomillo/sdk/dynamic"
@@ -252,6 +253,34 @@ func (m *Manager) Uninstall(typeName string) error {
 	}
 	m.log.Info("plugininstall: 已卸载", "type", typeName)
 	return nil
+}
+
+// Rename 修改动态插件的显示名（编辑 manifest 的 display_name 并重注册）。
+// 仅改身份展示字段——不触形态/入口/权限，因此 F1/F3 等无 Room 形态秒生效；
+// 有活跃 Room 的子进程形态同样安全（Recipe 其余字段不变）。
+func (m *Manager) Rename(typeName, newName string) error {
+	mf, dir, err := m.loadInstalled(typeName)
+	if err != nil {
+		return err
+	}
+	newName = strings.TrimSpace(newName)
+	if newName == "" {
+		return fmt.Errorf("名称不能为空")
+	}
+	if !utf8.ValidString(newName) {
+		return fmt.Errorf("名称含非法字符")
+	}
+	mf.DisplayName = newName
+	b, err := json.MarshalIndent(mf, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "plugin.json"), b, 0o644); err != nil {
+		return err
+	}
+	// 重注册（Type 不变，其余 Recipe 字段重建——幂等）
+	_ = spi.Unregister(typeName)
+	return m.register(mf, dir)
 }
 
 // Update 版本检查 + 原子替换（活跃 Room 由调用方先行 409）。

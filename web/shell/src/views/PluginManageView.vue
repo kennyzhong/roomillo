@@ -5,18 +5,29 @@
 import { onMounted, ref, computed } from 'vue'
 
 const plugins = ref([])
+const hostJobsRunning = ref(0)
 const err = ref('')
 const ok = ref('')
 const installing = ref(false)
 const fileInput = ref(null)
 const updateTarget = ref('') // 正在更新的 type
 const updateFile = ref(null)
+const renaming = ref('') // 正在改名的 type
+const renameValue = ref('')
 
 const disabled = ref(false) // 管理面未注册（端点返回 HTML = 当前部署未启用）
 
 async function load() {
   err.value = ''
   try {
+    // 宿主任务计数（元指标：只报数量，不含任务内容）
+    try {
+      const jr = await fetch('/api/jobs')
+      if (jr.ok) {
+        const js = (await jr.json()).data ?? []
+        hostJobsRunning.value = js.filter((j) => j.status === 'running').length
+      }
+    } catch { /* 任务面未启用不影响列表 */ }
     const r = await fetch('/api/plugins')
     const ct = r.headers.get('content-type') ?? ''
     if (!ct.includes('application/json')) {
@@ -67,6 +78,24 @@ async function install(ev) {
   }
 }
 
+async function rename(p) {
+  err.value = ok.value = ''
+  try {
+    const r = await fetch(`/api/plugins/${p.type}/rename`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: renameValue.value.trim() }),
+    })
+    const j = await r.json()
+    if (!r.ok) throw new Error(j.error?.message ?? `HTTP ${r.status}`)
+    ok.value = `已改名 ${p.type} → ${j.data.name}`
+    renaming.value = ''
+    await load()
+  } catch (e) {
+    err.value = String(e.message ?? e)
+  }
+}
+
 async function uninstall(p) {
   err.value = ok.value = ''
   if (!confirm(`卸载 ${p.display_name || p.name}（${p.type}）？`)) return
@@ -114,6 +143,7 @@ function open(p) {
     <header>
       <h2>插件管理</h2>
       <span class="muted">{{ builtin.length }} 内置 · {{ dynamic.length }} 动态</span>
+      <span v-if="hostJobsRunning" class="badge" title="宿主运行中任务数">⏳ {{ hostJobsRunning }} 任务运行中</span>
       <span class="spacer" />
       <label class="btn" :class="{ busy: installing }">
         {{ installing ? '安装中…' : '⊕ 安装插件（zip）' }}
@@ -133,11 +163,31 @@ function open(p) {
       <h3>动态安装</h3>
       <div v-for="p in dynamic" :key="p.type" class="card">
         <span class="st">{{ statusOf(p) }}</span>
-        <span class="name">{{ p.name }}</span>
+        <input
+          v-if="renaming === p.type"
+          v-model="renameValue"
+          class="name edit"
+          @keyup.enter="rename(p)"
+          @keyup.esc="renaming = ''"
+        />
+        <span v-else class="name">{{ p.name }}</span>
         <span class="meta">{{ p.type }} · v{{ p.version || '?' }} · {{ p.backend }}</span>
         <span class="meta">{{ p.rooms?.length ? `${p.rooms.length} 个房间运行中` : '空闲' }}</span>
         <span class="spacer" />
         <button v-if="p.has_frontend" @click="open(p)">打开</button>
+        <button
+          v-if="renaming !== p.type"
+          title="改 manifest 显示名（全局生效）"
+          @click="renaming = p.type; renameValue = p.name"
+        >
+          改名
+        </button>
+        <button
+          v-if="renaming === p.type"
+          @click="rename(p)"
+        >
+          保存
+        </button>
         <button v-if="p.backend === 'subprocess'" @click="pickUpdate(p)">更新</button>
         <button class="danger" @click="uninstall(p)">卸载</button>
       </div>
@@ -224,6 +274,20 @@ h3 {
   padding: 3px 10px;
   cursor: pointer;
   font-size: 12px;
+}
+.name.edit {
+  background: transparent;
+  border: 1px solid #5871c9;
+  border-radius: 4px;
+  color: inherit;
+  padding: 2px 6px;
+}
+.badge {
+  background: #26314a;
+  color: #9db8e8;
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 11px;
 }
 .card button.danger {
   color: #ff8080;

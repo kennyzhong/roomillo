@@ -5,6 +5,7 @@ import HomeView from './views/HomeView.vue'
 import AppHost from './views/AppHost.vue'
 import ConsoleView from './views/ConsoleView.vue'
 import PluginManageView from './views/PluginManageView.vue'
+import JobsView from './views/JobsView.vue'
 import LoginView from './views/LoginView.vue'
 import { fetchApps } from './shell/registry.js'
 import { whoami, logout } from './shell/auth.js'
@@ -46,17 +47,14 @@ async function doLogout() {
 
 function openApp(type) {
   // 沙盒切换：记录上一个 iframe 关闭 + 新视图打开（P4a 前端生命周期日志）
-  if (current.value !== 'home' && current.value !== '__console' && current.value !== '__plugins') {
-    clog('INFO', `沙盒关闭 ${current.value}`)
-  }
-  if (type === '__console' || type === '__plugins') clog('INFO', `打开宿主视图 ${type.slice(2)}`)
+  const isHost = (t) => t === 'home' || t.startsWith('__')
+  if (!isHost(current.value)) clog('INFO', `沙盒关闭 ${current.value}`)
+  if (type.startsWith('__')) clog('INFO', `打开宿主视图 ${type.slice(2)}`)
   else clog('INFO', `沙盒打开 ${type}`)
   current.value = type
 }
 function goHome() {
-  if (current.value !== 'home' && current.value !== '__console' && current.value !== '__plugins') {
-    clog('INFO', `沙盒关闭 ${current.value}`)
-  }
+  if (!isHost(current.value)) clog('INFO', `沙盒关闭 ${current.value}`)
   current.value = 'home'
 }
 function setTheme(mode) {
@@ -95,6 +93,7 @@ const hideNav = computed(() => apps.value.length <= 1)
       <HomeView v-if="current === 'home'" :apps="apps" :identity="identity" @open="openApp" />
       <ConsoleView v-else-if="current === '__console'" />
       <PluginManageView v-else-if="current === '__plugins'" />
+      <JobsView v-else-if="current === '__jobs'" />
       <AppHost v-else :apps="apps" :current="current" :theme="theme" :identity="identity" />
     </main>
   </div>

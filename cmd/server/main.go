@@ -21,6 +21,7 @@ func main() {
 	addr := flag.String("addr", ":8090", "监听地址")
 	webDir := flag.String("web", "", "开发模式：用外部目录替代内嵌 shell（前端热更调试）")
 	dynamic_ := flag.Bool("dynamic", false, "启用动态插件安装/卸载（server 形态默认关，D8）")
+	jobsWorkers := flag.Int("jobs", 2, "宿主任务执行器并发数（0 = 不启用任务面）")
 	identitySrc := flag.String("identity", "local", "身份验证源：local（免密，PC 默认）| ldap（D20）")
 	ldapURL := flag.String("ldap-url", "", "LDAP 目录地址（ldap:// ldaps://）")
 	ldapBindDN := flag.String("ldap-bind-dn", "", "用户 DN 模板（%s=用户名，如 cn=%s,ou=people,dc=corp,dc=org）")
@@ -38,6 +39,7 @@ func main() {
 		HostVersion:          "0.3.0-dev",
 		EnableDynamicInstall: *dynamic_,
 		MaxUploadBytes:       256 << 20,
+		JobsWorkers:          *jobsWorkers,
 	}
 	if *identitySrc == "ldap" {
 		src2, err := auth.NewLdapSource(*ldapURL, *ldapBindDN, *ldapStartTLS, *ldapInsecure)

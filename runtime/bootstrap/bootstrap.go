@@ -17,13 +17,15 @@ import (
 	"strings"
 	"time"
 
+	"context"
 	"roomillo/runtime/auth"
 	"roomillo/runtime/console"
 	"roomillo/runtime/container"
 	"roomillo/runtime/gate"
+	"roomillo/runtime/jobs"
 	"roomillo/runtime/plugininstall"
-	"roomillo/runtime/proxy"
 	"roomillo/runtime/provider/goplugin"
+	"roomillo/runtime/proxy"
 	"roomillo/sdk/spi"
 	"roomillo/sdk/types"
 )
@@ -53,6 +55,8 @@ type Options struct {
 	// IdentitySource 身份验证源（D20）：nil = PoC 免密（PC 端默认）；
 	// server 多人容器配 LDAP（auth.NewLdapSource）。
 	IdentitySource auth.IdentitySource
+	// JobsWorkers 宿主任务执行器并发数（默认 2；0 = 不启用任务面）。
+	JobsWorkers int
 }
 
 // apiMaxBodyBytes 插件 API 面请求体上限（8MiB，量级参考 diwan updatelog 帧；
@@ -101,6 +105,77 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 	}
 
 	mux := http.NewServeMux()
+
+	// 宿主任务执行器（C3，COLLAB-DESIGN §3）：注册表 + worker 池 + 取消。
+	// JobsWorkers=0 时不启用任务面。演示任务端点仅用于任务中心联调。
+	var runner *jobs.Runner
+	if opts.JobsWorkers > 0 {
+		runner = jobs.New(opts.JobsWorkers)
+		mux.HandleFunc("GET /api/jobs", func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := sessions.FromRequest(r); !ok {
+				plugininstall.HTTPError(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+			plugininstall.HTTPData(w, runner.List())
+		})
+		mux.HandleFunc("/api/jobs/", func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := sessions.FromRequest(r); !ok {
+				plugininstall.HTTPError(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+			id := strings.Trim(strings.TrimPrefix(path.Clean(r.URL.Path), "/api/jobs/"), "/")
+			if strings.HasSuffix(id, "/cancel") {
+				id = strings.TrimSuffix(id, "/cancel")
+				if !runner.Cancel(id) {
+					plugininstall.HTTPError(w, http.StatusConflict, "任务不存在或已到终态")
+					return
+				}
+				plugininstall.HTTPData(w, map[string]string{"id": id, "status": "canceled"})
+				return
+			}
+			j, ok := runner.Get(id)
+			if !ok {
+				plugininstall.HTTPError(w, http.StatusNotFound, "任务不存在")
+				return
+			}
+			plugininstall.HTTPData(w, j)
+		})
+		mux.HandleFunc("POST /api/jobs/demo", func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := sessions.FromRequest(r); !ok {
+				plugininstall.HTTPError(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+			identity, _ := sessions.FromRequest(r)
+			id, err := runner.Submit(jobs.Spec{
+				Kind:  "demo",
+				Owner: identity,
+				OnDone: func(j jobs.Job, _ any) {
+					log.Info("job finished", "id", j.ID, "kind", j.Kind, "status", j.Status, "err", j.Err)
+				},
+				Run: func(ctx context.Context, report func(int, string)) (any, error) {
+					for p := 0; p <= 100; p += 10 {
+						if ctx.Err() != nil {
+							return nil, ctx.Err()
+						}
+						report(p, fmt.Sprintf("进度 %d%%", p))
+						select {
+						case <-time.After(400 * time.Millisecond):
+						case <-ctx.Done():
+							return nil, ctx.Err()
+						}
+					}
+					return "演示任务完成", nil
+				},
+				Post: func(fn func()) { fn() }, // 宿主任务无源 Room 可回流——直接完成
+			})
+			if err != nil {
+				plugininstall.HTTPError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			plugininstall.HTTPData(w, map[string]string{"id": id})
+		})
+	}
+
 	sessions.RegisterRoutes(mux, log)
 	mux.Handle("/ws", gate.New(cs, log, sessions).Handler())
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -150,45 +225,45 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"sources": bus.Sources()})
 	})
-		// 前端生命周期日志（浏览器侧 → Console，分级）：shell 的登录/登出/
-		// 沙盒打开关闭等事件，来源 web/<source>。静默失败不影响页面。
-		mux.HandleFunc("POST /api/console/client-log", func(w http.ResponseWriter, r *http.Request) {
-			if _, ok := sessions.FromRequest(r); !ok {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-				return
-			}
-			var req struct {
-				Level  string `json:"level"`
-				Source string `json:"source"`
-				Msg    string `json:"msg"`
-			}
-			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || strings.TrimSpace(req.Msg) == "" {
-				http.Error(w, "need {level,source,msg}", http.StatusBadRequest)
-				return
-			}
-			switch strings.ToUpper(req.Level) {
-			case "DEBUG", "INFO", "WARN", "ERROR":
-				req.Level = strings.ToUpper(req.Level)
-			default:
-				req.Level = "INFO"
-			}
-			src := "web/shell"
-			if s := req.Source; s != "" {
-				var b strings.Builder
-				for _, c := range strings.ToLower(s) {
-					if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
-						b.WriteRune(c)
-					}
-				}
-				if b.Len() > 0 {
-					src = "web/" + b.String()
+	// 前端生命周期日志（浏览器侧 → Console，分级）：shell 的登录/登出/
+	// 沙盒打开关闭等事件，来源 web/<source>。静默失败不影响页面。
+	mux.HandleFunc("POST /api/console/client-log", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := sessions.FromRequest(r); !ok {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			Level  string `json:"level"`
+			Source string `json:"source"`
+			Msg    string `json:"msg"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || strings.TrimSpace(req.Msg) == "" {
+			http.Error(w, "need {level,source,msg}", http.StatusBadRequest)
+			return
+		}
+		switch strings.ToUpper(req.Level) {
+		case "DEBUG", "INFO", "WARN", "ERROR":
+			req.Level = strings.ToUpper(req.Level)
+		default:
+			req.Level = "INFO"
+		}
+		src := "web/shell"
+		if s := req.Source; s != "" {
+			var b strings.Builder
+			for _, c := range strings.ToLower(s) {
+				if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+					b.WriteRune(c)
 				}
 			}
-			bus.Publish(req.Level, src, req.Msg)
-			w.WriteHeader(http.StatusNoContent)
-		})
+			if b.Len() > 0 {
+				src = "web/" + b.String()
+			}
+		}
+		bus.Publish(req.Level, src, req.Msg)
+		w.WriteHeader(http.StatusNoContent)
+	})
 
-		mux.HandleFunc("/api/console/stream", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/console/stream", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := sessions.FromRequest(r); !ok {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -317,7 +392,6 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 		_, _ = w.Write(resp)
 	})
 
-
 	// 动态插件管理面（P3，DYNAMIC-PLUGINS-PLAN §6）：读开放；写操作受
 	// EnableDynamicInstall 门禁（desktop 默认开、server 默认关，D8）。
 	// 响应走 §3.12 封套（{data} / {error:{code,message}}）。
@@ -404,6 +478,19 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 					}
 				}
 				plugininstall.HTTPError(w, http.StatusNotFound, "插件不存在")
+			case action == "rename" && r.Method == http.MethodPost:
+				var req struct {
+					Name string `json:"name"`
+				}
+				if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || strings.TrimSpace(req.Name) == "" {
+					plugininstall.HTTPError(w, http.StatusBadRequest, "need {name}")
+					return
+				}
+				if err := installer.Rename(typeName, req.Name); err != nil {
+					plugininstall.HTTPError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				plugininstall.HTTPData(w, map[string]string{"type": typeName, "name": req.Name})
 			case action == "uninstall" && r.Method == http.MethodPost:
 				if err := installer.Uninstall(typeName); err != nil {
 					plugininstall.HTTPError(w, http.StatusConflict, err.Error())
@@ -474,7 +561,7 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 
 // buildProvider 按 Recipe 声明组装 Provider：Subprocess 插件走 goplugin
 // 子进程，其余走 Local（spi 注册表工厂）。Subprocess 判定**即时查注册表**
-//（D6：动态安装/卸载免重启生效）；router 引用保留供卸载杀子进程。
+// （D6：动态安装/卸载免重启生效）；router 引用保留供卸载杀子进程。
 func buildProvider(exeDir string, sink *console.Bus) *providerRouter {
 	return &providerRouter{gp: goplugin.New(exeDir, sink), local: spi.NewProvider()}
 }
@@ -509,7 +596,6 @@ func (r *providerRouter) Close() error {
 	}
 	return nil
 }
-
 
 // readFormMeta 从 multipart 表单提取 meta 字段（无 manifest 包/manifest-only 的可编辑参数）。
 func readFormMeta(r *http.Request) *plugininstall.FormMeta {

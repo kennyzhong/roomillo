@@ -84,6 +84,22 @@ P1 含 **存量应用适配样例**（§13/D22：core sdk-free 两 main 经动�
   canvas=1，疑似 fortune-sheet 窄布局家族问题，待用户真实环境复现再查。
 - 诊断工具沉淀：e2e/probe_setcell_test.go（向指定房间注入 set_cell 的探针，可复用）。
 
+**2026-10-09 深夜增补（四插件全部子进程化，用户定调）**：
+- kit 扩展：`channel.FrameNotify`（payload={members,env}，宿主解出后 ctx.Notify——
+  C1 定向单播跨进程对应物，未知帧型旧宿主忽略前向兼容）+ `dynamic.Server.Notify/After`
+  （子进程 Notify 走帧、After 用本地时钟）+ `dynamic.SubprocessRecipe(type, display)`
+  （编译期装配与 plugininstall 共用同一构造）。
+- 四插件（example_crud/gd_editor/slg_hex_map/slg_perf_catch）全部转**子进程形态**：
+  backend 的 Plugin/Feature 换成 `Handler`（dynamic.Handler）+ `cmd/<type>-plugin` 壳 +
+  init 注册子进程 Recipe（import 路径不变）；example_crud 的 hub 改 **Env 接口**
+  （Notify+After——RoomContext 与 Server 结构性满足，两侧同一份库）。
+- 实测：六 exe（make plugins）+ /api/apps 11 入口 + 9/9 Smoke 全绿——
+  含 TestCrudSmoke 3.05s（hub 跨进程 NOTIFY 定向投递首次真跑）。
+- 新坑记录：①taskkill //F 强杀宿主后 per-Room 插件子进程成孤儿并锁
+  bin/plugins/<名>.exe（make plugins 报 being used by another process）——按插件
+  exe 名清理（目录名去 -plugin）；②cmd/ 必须在 backend 模块内（backend/go.mod
+  惯例下，模块外的 cmd 无主模块）。
+
 **关键验收（实测）**：curl 安装 F1 无 manifest 包（autogen id 赤金哨站+前端 200）、
 F1+innerdb（join set/get）、F2 legacy_app（join/add/changed 推送/value）全部 e2e 绿；
 重复安装冲突拒绝；卸载成功/manifest-only 注册（ext_app）✓。
@@ -109,13 +125,16 @@ F1+innerdb（join set/get）、F2 legacy_app（join/add/changed 推送/value）�
 - 遗留：LDAP 真实目录联测（需用户容器环境）；Console upstream/<type> 访问日志 debug 开关
   （D21）与管理页健康视图（属 P4 polish）；SLG GM 台真实挂入演练
 
-## 5. 批次 4：协作底座（~2.5 天）◐ C1/C2 完成 2026-10-09，C3/C4 待做
+## 5. 批次 4：协作底座（~2.5 天）✅ 完成 2026-10-10（C3/C4 为宿主级 v1，代码未提交）
 
-顺序：C1 `RoomContext.Notify` ✅ → C2 hub ✅（落 `roomillo.plugin.example_crud`，独立仓：hub 库 + CRUD Feature + 无构建静态前端，e2e TestCrudSmoke 绿）→ C3 JobRunner+任务中心 → C4 Console jobs 来源。
+顺序：C1 `RoomContext.Notify` ✅ → C2 hub ✅（落 `roomillo.plugin.example_crud`，独立仓：hub 库 + CRUD Feature + 无构建静态前端，e2e TestCrudSmoke 绿）→ C3 JobRunner（`runtime/jobs`：注册表+worker 池+Post 回流契约+取消+队列满拒绝，4 单测）→ C4 任务中心 JobsView + /api/jobs 三端点 + /api/ JSON 404 兜底（同批修复 desktop 管理面未接线）。
 > 用户定调（2026-10-09）：CRUD 样例独立成 example 插件、legacyapp 撤出主干（移 `examples/legacyapp`，模块路径不变）——主干要干净，无关内容都在仓外。
 
-**关键验收**：CRUD 样例双连接 watch 同一 URI 删改只推订阅者；页面在场名单实时（view/edit）；
-导出任务提交不阻塞房间/进度实时/取消生效/Room 自毁后注册表可查；Console 出现 jobs 分支。
+**关键验收（实测）**：CRUD 样例双连接 watch 同一 URI 删改只推订阅者；页面在场名单实时（view/edit）；
+**C3**：runtime/jobs 4 单测绿（提交/取消/完成回调 Post/并发不丢）；/api/jobs 三端点 +
+demo 任务 running→progress→cancel→done 全链路 curl+浏览器验证；JobRunner 为宿主级原语——
+子进程插件的演示任务用插件本地注册表+NOTIFY 推送（example_crud 模式样板，后续插件照抄）。
+**C4**：任务完成事件入 Console（host 来源）；来源树 jobs 分支随 ConsoleView 动态来源演进。
 
 ## 6. 批次 5：diwan 主线收尾（~3 天，穿插，主要在 diwansheets 仓）
 
