@@ -11,10 +11,12 @@ package proxy
 import (
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
 
 	"roomillo/runtime/console"
 )
@@ -38,72 +40,122 @@ type handler struct {
 	bus    *console.Bus
 }
 
-// Handler 返回 /apps/<type>/** 的反代处理器；返回 false = 该请求不归反代
-//（非 upstream 类型 / F4 非声明前缀）——调用方回落到静态 apps 处理器。
-func Handler(lookup Lookup, bus *console.Bus, log *slog.Logger) func(w http.ResponseWriter, r *http.Request) bool {
+// UpstreamStats 是一个 upstream 类型的请求计数（管理页/插件视角观测用）。
+type UpstreamStats struct {
+	Requests atomic.Int64
+	Errors   atomic.Int64
+}
+
+// Snapshot 是对外 JSON 形状（普通 int64）。
+type Snapshot struct {
+	Requests int64 `json:"requests"`
+	Errors   int64 `json:"errors"`
+}
+
+// Handler 是反代处理器实例（持有 per-type 计数器）。用 New 构造；
+// Handle 返回 false = 该请求不归反代（非 upstream 类型 / F4 非声明前缀）——
+// 调用方回落到静态 apps 处理器。Stats(typeName) 读取该类型的请求/错误计数。
+type Handler struct {
+	lookup Lookup
+	bus    *console.Bus
+	log    *slog.Logger
+	mu     sync.Mutex
+	stats  map[string]*UpstreamStats
+}
+
+// Stats 读取某类型的计数快照（无记录返回零值）。
+func (h *Handler) Stats(typeName string) Snapshot {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if s, ok := h.stats[typeName]; ok {
+		return Snapshot{Requests: s.Requests.Load(), Errors: s.Errors.Load()}
+	}
+	return Snapshot{}
+}
+
+func (h *Handler) count(typeName string, failed bool) {
+	h.mu.Lock()
+	if h.stats == nil {
+		h.stats = map[string]*UpstreamStats{}
+	}
+	s, ok := h.stats[typeName]
+	if !ok {
+		s = &UpstreamStats{}
+		h.stats[typeName] = s
+	}
+	h.mu.Unlock()
+	s.Requests.Add(1)
+	if failed {
+		s.Errors.Add(1)
+	}
+}
+
+// New 构造反代处理器。
+func New(lookup Lookup, bus *console.Bus, log *slog.Logger) *Handler {
 	if log == nil {
 		log = slog.Default()
 	}
-	return func(w http.ResponseWriter, r *http.Request) bool {
-		p := strings.Trim(strings.TrimPrefix(r.URL.Path, "/apps/"), "/")
-		seg := strings.SplitN(p, "/", 2)
-		typeName := seg[0]
-		rest := ""
-		if len(seg) > 1 {
-			rest = seg[1]
-		}
-		t, ok := lookup(typeName, r)
-		if !ok {
-			return false
-		}
-		// F4 混合：声明了 Prefixes 时仅反代命中前缀的路径（其余归静态 www）
-		if len(t.Prefixes) > 0 && !matchPrefix(rest, t.Prefixes) {
-			return false
-		}
+	return &Handler{lookup: lookup, bus: bus, log: log}
+}
 
-		up, err := url.Parse(t.URL)
-		if err != nil {
-			http.Error(w, "upstream 配置不合法", http.StatusInternalServerError)
-			return false
-		}
-		identity := ""
-		if t.Identity != "none" && t.IdentityID != "" {
-			identity = t.IdentityID
-		} else if t.Identity != "none" {
-			// D16 fail-closed：信任模式未登录 = 401（统一登录体验，不静默匿名转发）
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return true
-		}
-		proxy := &httputil.ReverseProxy{
-			FlushInterval: -1, // SSE/流式即时冲刷
-			Rewrite: func(pr *httputil.ProxyRequest) {
-				pr.SetURL(up)
-				// strip-prefix（D15）：去掉 /apps/<type>，上游视角路径原样
-				pr.Out.URL.Path = singleSlash(up.Path, rest)
-				pr.Out.Host = ""
-				pr.Out.Header.Set("X-Forwarded-Prefix", "/apps/"+typeName)
-				pr.Out.Header.Set("X-Forwarded-Proto", schemeOf(r))
-				switch t.Identity {
-				case "profile":
-					pr.Out.Header.Set("X-Roomillo-Identity", identity)
-					pr.Out.Header.Set("X-Roomillo-User", fmt.Sprintf(`{"id":%q,"display_name":%q}`, identity, identity))
-				case "id", "":
-					pr.Out.Header.Set("X-Roomillo-Identity", identity)
-				}
-				stripSessionCookie(pr.Out.Header, "roomillo_session")
-			},
-			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-				log.Error("upstream 不可达", "type", typeName, "err", err)
-				if bus != nil {
-					bus.Publish("ERROR", "upstream/"+typeName, "上游不可达: "+err.Error())
-				}
-				http.Error(w, "upstream unavailable", http.StatusBadGateway)
-			},
-		}
-		log.Info("upstream request", "type", typeName, "method", r.Method, "path", "/"+rest)
-		proxy.ServeHTTP(w, r)
+// Handle 处理一条 /apps/<type>/** 请求；返回 false = 不归反代（调用方回落静态）。
+func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) bool {
+	p := strings.Trim(strings.TrimPrefix(r.URL.Path, "/apps/"), "/")
+	seg := strings.SplitN(p, "/", 2)
+	typeName := seg[0]
+	rest := ""
+	if len(seg) > 1 {
+		rest = seg[1]
+	}
+	t, ok := h.lookup(typeName, r)
+	if !ok {
+		return false
+	}
+	h.count(typeName, false)
+
+	up, err := url.Parse(t.URL)
+	if err != nil {
+		http.Error(w, "upstream 配置不合法", http.StatusInternalServerError)
 		return true
 	}
+	identity := ""
+	if t.Identity != "none" && t.IdentityID != "" {
+		identity = t.IdentityID
+	} else if t.Identity != "none" {
+		// D16 fail-closed：信任模式未登录 = 401（统一登录体验，不静默匿名转发）
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return true
+	}
+	proxy := &httputil.ReverseProxy{
+		FlushInterval: -1, // SSE/流式即时冲刷
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(up)
+			// strip-prefix（D15）：去掉 /apps/<type>，上游视角路径原样
+			pr.Out.URL.Path = singleSlash(up.Path, rest)
+			pr.Out.Host = ""
+			pr.Out.Header.Set("X-Forwarded-Prefix", "/apps/"+typeName)
+			pr.Out.Header.Set("X-Forwarded-Proto", schemeOf(r))
+			switch t.Identity {
+			case "profile":
+				pr.Out.Header.Set("X-Roomillo-Identity", identity)
+				pr.Out.Header.Set("X-Roomillo-User", fmt.Sprintf(`{"id":%q,"display_name":%q}`, identity, identity))
+			case "id", "":
+				pr.Out.Header.Set("X-Roomillo-Identity", identity)
+			}
+			stripSessionCookie(pr.Out.Header, "roomillo_session")
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			h.log.Error("upstream 不可达", "type", typeName, "err", err)
+			if h.bus != nil {
+				h.bus.Publish("ERROR", "upstream/"+typeName, "上游不可达: "+err.Error())
+			}
+			h.count(typeName, true)
+			http.Error(w, "upstream unavailable", http.StatusBadGateway)
+		},
+	}
+	h.log.Info("upstream request", "type", typeName, "method", r.Method, "path", "/"+rest)
+	proxy.ServeHTTP(w, r)
+	return true
 }
 
 // matchPrefix：rest 以任一声明前缀开头（前缀归一为不带尾斜杠）。

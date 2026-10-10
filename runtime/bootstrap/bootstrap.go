@@ -81,6 +81,26 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 	// IdentitySource 非 nil 时登录须先过凭据验证（LDAP 客户端，D20）。
 	sessions := auth.NewWithSource(auth.NewMemoryStore(), opts.IdentitySource)
 
+	// 反代处理器（P8）：/apps 分流用；Stats 供管理页/插件视角读取。
+	// lookup 即时读 spi 注册表（动态安装免重启）；身份按 permissions.identity 分级。
+	upstreamLookup := func(typeName string, req *http.Request) (proxy.Target, bool) {
+		for _, rec := range spi.All() {
+			if rec.Type == typeName && rec.Upstream != "" {
+				grade := "id"
+				if rec.Permissions != nil && rec.Permissions.Identity != "" {
+					grade = rec.Permissions.Identity
+				}
+				identity, _ := sessions.FromRequest(req)
+				return proxy.Target{
+					URL: rec.Upstream, Prefixes: rec.ProxyPrefixes,
+					Identity: grade, IdentityID: identity,
+				}, true
+			}
+		}
+		return proxy.Target{}, false
+	}
+	proxyH := proxy.New(upstreamLookup, bus, log)
+
 	// 动态插件（P3）：installed/ 扫描即注册表；管理写操作受 EnableDynamicInstall 门禁。
 	var installer *plugininstall.Manager
 	if opts.DynamicDir != "" {
@@ -473,7 +493,23 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 			case action == "":
 				for _, info := range installer.List() {
 					if info.Type == typeName {
-						plugininstall.HTTPData(w, info)
+						// 插件视角详情（观测元指标）：进程/房间/反代计数/宿主任务数。
+						// 数据全部来自宿主结构性信息——rtdb 内容与任务内容不在此展示。
+						var running int
+						if runner != nil {
+							for _, j := range runner.List() {
+								if j.Status == jobs.StatusRunning {
+									running++
+								}
+							}
+						}
+						plugininstall.HTTPData(w, map[string]any{
+							"info":         info,
+							"processes":    provider.ProcInfo(info.Type),
+							"rooms":        cs.Rooms.RoomSummaries(info.Type),
+							"proxy":        proxyH.Stats(info.Type),
+							"jobs_running": running,
+						})
 						return
 					}
 				}
@@ -524,33 +560,15 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 	shellFS := fs.FS(shellSub(static, opts.WebDir))
 	mux.Handle("/", spaHandler(shellFS))
 
-	// /apps/<type>/：upstream 类型先走宿主内建反代（D14，会话鉴权后转发，
-	// 身份按 permissions.identity 分级注入）；其余动态/内置走 overlay 静态（D7）。
-	upstreamLookup := func(typeName string, req *http.Request) (proxy.Target, bool) {
-		for _, rec := range spi.All() {
-			if rec.Type == typeName && rec.Upstream != "" {
-				grade := "id"
-				if rec.Permissions != nil && rec.Permissions.Identity != "" {
-					grade = rec.Permissions.Identity
-				}
-				identity, _ := sessions.FromRequest(req)
-				return proxy.Target{
-					URL: rec.Upstream, Prefixes: rec.ProxyPrefixes,
-					Identity: grade, IdentityID: identity,
-				}, true
-			}
-		}
-		return proxy.Target{}, false
-	}
-	proxyH := proxy.Handler(upstreamLookup, bus, log)
-
+	// /apps/<type>/：upstream 类型先走宿主内建反代（D14），其余走 overlay 静态（D7）。
+	// upstreamLookup/proxyH 已在装配段定义（见 provider 创建之后）。
 	var appRoots []fs.FS
 	if opts.DynamicDir != "" {
 		appRoots = append(appRoots, os.DirFS(opts.DynamicDir))
 	}
 	appRoots = append(appRoots, appsSub(static))
 	mux.HandleFunc("/apps/", func(w http.ResponseWriter, r *http.Request) {
-		if proxyH(w, r) {
+		if proxyH.Handle(w, r) {
 			return
 		}
 		appsHandler(appRoots...).ServeHTTP(w, r)
@@ -589,6 +607,14 @@ func (r *providerRouter) Instantiate(name string) (types.Plugin, error) {
 
 // KillPlugin 杀掉某插件全部子进程实例（动态插件卸载，DYNAMIC-PLUGINS-PLAN §7）。
 func (r *providerRouter) KillPlugin(name string) { r.gp.KillByName(name) }
+
+// ProcInfo 返回某插件的子进程实例观测（管理页进程查看用）；进程内/无实例返回空。
+func (r *providerRouter) ProcInfo(name string) []goplugin.ProcStatus {
+	if r.gp == nil {
+		return []goplugin.ProcStatus{}
+	}
+	return r.gp.ProcInfo(name)
+}
 
 func (r *providerRouter) Close() error {
 	if r.gp != nil {

@@ -35,11 +35,13 @@ type message struct {
 
 type room struct {
 	id       string
+	typeName string // Recipe.Type（管理页按类型聚类观测用）
 	mailbox  chan message
 	quit     chan struct{}
 	done     chan struct{}
 	closed   atomic.Bool
 	members  map[string]types.Subscriber
+	memberN  atomic.Int64 // 成员数（join/leave 在 mailbox 内维护——读安全）
 	plugins  map[string]types.Plugin
 	features map[string]types.Feature
 	log      *slog.Logger
@@ -54,7 +56,7 @@ type room struct {
 	idleTimerStop  chan struct{}       // 非 nil = 有待取消的计时器
 }
 
-func newRoom(id string, mailboxSize int, log *slog.Logger) *room {
+func newRoom(id, typeName string, mailboxSize int, log *slog.Logger) *room {
 	if mailboxSize <= 0 {
 		mailboxSize = 256
 	}
@@ -63,6 +65,7 @@ func newRoom(id string, mailboxSize int, log *slog.Logger) *room {
 	}
 	return &room{
 		id:       id,
+		typeName: typeName,
 		mailbox:  make(chan message, mailboxSize),
 		quit:     make(chan struct{}),
 		done:     make(chan struct{}),
@@ -74,6 +77,9 @@ func newRoom(id string, mailboxSize int, log *slog.Logger) *room {
 }
 
 // ctx 返回递给 Plugin/Feature 的能力句柄。
+// MemberCount 当前成员数（原子计数，跨 goroutine 读安全）。
+func (r *room) MemberCount() int64 { return r.memberN.Load() }
+
 func (r *room) ctx() types.RoomContext { return roomCtx{r: r} }
 
 // ctxForPlugin 返回带插件归属的上下文副本——Logger() 的日志带 plugin=<name> 字段
@@ -165,11 +171,13 @@ func (r *room) handle(m message) {
 	switch m.kind {
 	case msgJoin:
 		r.members[m.sub.ID()] = m.sub
+		r.memberN.Store(int64(len(r.members)))
 		r.cancelIdleTimer()
 		r.log.Info("member joined", "member", m.sub.ID(), "total", len(r.members))
 	case msgLeave:
 		if sub, ok := r.members[m.from]; ok {
 			delete(r.members, m.from)
+			r.memberN.Store(int64(len(r.members)))
 			_ = sub.Close()
 			r.log.Info("member left", "member", m.from, "total", len(r.members))
 			if len(r.members) == 0 {

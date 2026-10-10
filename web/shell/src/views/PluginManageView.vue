@@ -14,6 +14,8 @@ const updateTarget = ref('') // 正在更新的 type
 const updateFile = ref(null)
 const renaming = ref('') // 正在改名的 type
 const renameValue = ref('')
+const details = ref({}) // type → 详情（按需拉取）
+const expanded = ref('') // 当前展开详情的 type
 
 const disabled = ref(false) // 管理面未注册（端点返回 HTML = 当前部署未启用）
 
@@ -96,6 +98,30 @@ async function rename(p) {
   }
 }
 
+async function toggleDetail(p) {
+  err.value = ok.value = ''
+  if (expanded.value === p.type) {
+    expanded.value = ''
+    return
+  }
+  expanded.value = p.type
+  try {
+    const r = await fetch(`/api/plugins/${p.type}`)
+    const ct = r.headers.get('content-type') ?? ''
+    if (!ct.includes('application/json')) throw new Error('详情端点不可用')
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    details.value[p.type] = (await r.json()).data ?? {}
+  } catch (e) {
+    err.value = String(e)
+  }
+}
+
+function fmtUptime(sec) {
+  if (sec >= 3600) return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`
+  if (sec >= 60) return `${Math.floor(sec / 60)}m ${sec % 60}s`
+  return `${sec}s`
+}
+
 async function uninstall(p) {
   err.value = ok.value = ''
   if (!confirm(`卸载 ${p.display_name || p.name}（${p.type}）？`)) return
@@ -171,10 +197,18 @@ function open(p) {
           @keyup.esc="renaming = ''"
         />
         <span v-else class="name">{{ p.name }}</span>
+        <span
+          v-if="p.backend === 'innerdb'"
+          class="badge"
+          title="已绑定内置数据库（rtdb）——数据内容不在此展示，仅元指标"
+        >
+          rtdb
+        </span>
         <span class="meta">{{ p.type }} · v{{ p.version || '?' }} · {{ p.backend }}</span>
         <span class="meta">{{ p.rooms?.length ? `${p.rooms.length} 个房间运行中` : '空闲' }}</span>
         <span class="spacer" />
         <button v-if="p.has_frontend" @click="open(p)">打开</button>
+        <button @click="toggleDetail(p)">详情</button>
         <button
           v-if="renaming !== p.type"
           title="改 manifest 显示名（全局生效）"
@@ -190,6 +224,31 @@ function open(p) {
         </button>
         <button v-if="p.backend === 'subprocess'" @click="pickUpdate(p)">更新</button>
         <button class="danger" @click="uninstall(p)">卸载</button>
+        <div v-if="expanded === p.type && details[p.type]" class="detail">
+          <div class="drow" v-if="details[p.type].processes?.length">
+            <span class="dk">进程</span>
+            <span v-for="pr in details[p.type].processes" :key="pr.pid" class="dm">
+              pid {{ pr.pid }} · 运行 {{ fmtUptime(pr.uptime_sec) }} · 重启 {{ pr.restarts }}
+              <span v-if="pr.exited" class="derr">(已退出)</span>
+            </span>
+          </div>
+          <div class="drow" v-if="details[p.type].rooms?.length">
+            <span class="dk">房间</span>
+            <span v-for="rm in details[p.type].rooms" :key="rm.id" class="dm">
+              {{ rm.id }}（{{ rm.members }} 人）
+            </span>
+          </div>
+          <div class="drow" v-if="details[p.type].proxy">
+            <span class="dk">反代</span>
+            <span class="dm">
+              {{ details[p.type].proxy.requests }} 请求 / {{ details[p.type].proxy.errors }} 错误
+            </span>
+          </div>
+          <div class="drow">
+            <span class="dk">任务</span>
+            <span class="dm">宿主运行中任务 {{ details[p.type].jobs_running }} 个</span>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -201,6 +260,16 @@ function open(p) {
         <span class="meta">{{ p.type }} · {{ p.backend.startsWith('builtin:') ? '进程内' : p.backend }}</span>
         <span class="spacer" />
         <button v-if="p.has_frontend" @click="open(p)">打开</button>
+        <button @click="toggleDetail(p)">详情</button>
+        <div v-if="expanded === p.type && details[p.type]" class="detail">
+          <div class="drow">
+            <span class="dk">房间</span>
+            <span v-for="rm in details[p.type].rooms" :key="rm.id" class="dm">
+              {{ rm.id }}（{{ rm.members }} 人）
+            </span>
+            <span v-if="!details[p.type].rooms?.length" class="muted">无活跃房间</span>
+          </div>
+        </div>
       </div>
     </section>
     <input ref="updateFile" type="file" accept=".zip" hidden @change="doUpdate" />
@@ -281,6 +350,31 @@ h3 {
   border-radius: 4px;
   color: inherit;
   padding: 2px 6px;
+}
+.detail {
+  border-top: 1px dashed var(--border, #2a2c33);
+  margin-top: 8px;
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.drow {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.dk {
+  color: var(--muted, #7a7d88);
+  flex: none;
+  width: 40px;
+}
+.dm {
+  color: inherit;
+}
+.derr {
+  color: #ff8080;
 }
 .badge {
   background: #26314a;

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sort"
 	"sync"
 	"time"
 
@@ -54,7 +55,7 @@ func (ps *PluginServer) RegisterFeature(name string, ff types.FeatureFactory) {
 // newRoom 组装流程（设计文档 8.3）：建 Room → 注入插件 → 校验并注入 Feature → 启动 Actor。
 // 注入完成后，Feature 只能拿到自己 Requires 里声明的插件（能力边界）。
 func (ps *PluginServer) newRoom(cfg RoomConfig) (*room, error) {
-	r := newRoom(cfg.ID, cfg.MailboxSize, ps.log)
+	r := newRoom(cfg.ID, cfg.Type, cfg.MailboxSize, ps.log)
 
 	created := []types.Plugin{}
 	defer func() {
@@ -145,6 +146,31 @@ func NewManager(ps *PluginServer, log *slog.Logger) *RoomManager {
 	return &RoomManager{rooms: map[string]types.Room{}, typeNames: map[string]string{}, ps: ps, log: log}
 }
 
+// RoomSummaries 返回某类型下存活房间的概要（管理页插件视角用）：
+// room id + 当前成员数。存活判据同 ActiveByType。
+type RoomSummary struct {
+	ID      string `json:"id"`
+	Members int64  `json:"members"`
+}
+
+func (m *RoomManager) RoomSummaries(typeName string) []RoomSummary {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := []RoomSummary{}
+	for id, t := range m.typeNames {
+		if t != typeName {
+			continue
+		}
+		if r, ok := m.rooms[id]; ok {
+			if rs, ok := r.(interface{ MemberCount() int64 }); ok {
+				out = append(out, RoomSummary{ID: id, Members: rs.MemberCount()})
+			}
+		}
+	}
+	sort.Slice(out, func(i, k int) bool { return out[i].ID < out[k].ID })
+	return out
+}
+
 // ActiveByType 返回某类型下当前存活的 room id 列表（卸载前的活跃检查，D6）。
 // 存活判据 = 仍在 Manager 注册表内（自毁/关闭时摘除）。
 func (m *RoomManager) ActiveByType(typeName string) []string {
@@ -218,6 +244,9 @@ func (m *RoomManager) GetOrCreate(cfg RoomConfig) (types.Room, error) {
 		return nil, err
 	}
 	m.rooms[cfg.ID] = room
+	if cfg.Type != "" {
+		m.typeNames[cfg.ID] = cfg.Type
+	}
 	if cfg.Type != "" {
 		m.typeNames[cfg.ID] = cfg.Type
 	}

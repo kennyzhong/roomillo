@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"roomillo/runtime/console"
 	"roomillo/sdk/spi"
@@ -30,9 +31,11 @@ type GoPlugin struct {
 }
 
 type proc struct {
-	client *plugin.Client
-	raw    any // Dispense 结果（插件包定义的 RPC 客户端，满足其数据接口）
-	recipe spi.Recipe
+	client    *plugin.Client
+	raw       any // Dispense 结果（插件包定义的 RPC 客户端，满足其数据接口）
+	recipe    spi.Recipe
+	startedAt time.Time
+	restarts  int // rebind 崩溃重启计数（观测用；g.mu 保护）
 }
 
 // New 建 Provider。sink 非空时，子进程 stderr 与 go-plugin 宿主侧日志按
@@ -101,9 +104,41 @@ func (g *GoPlugin) launch(name string) (*proc, error) {
 		cfg.Kill()
 		return nil, fmt.Errorf("goplugin %q: dispense 失败: %w", name, err)
 	}
-	p := &proc{client: cfg, raw: raw, recipe: r}
+	p := &proc{client: cfg, raw: raw, recipe: r, startedAt: time.Now()}
 	g.all = append(g.all, p)
 	return p, nil
+}
+
+// ProcStatus 是一个子进程实例的观测快照（管理页进程查看用）。
+type ProcStatus struct {
+	Pid       int   `json:"pid"`
+	UptimeSec int64 `json:"uptime_sec"`
+	Restarts  int   `json:"restarts"`
+	Exited    bool  `json:"exited"`
+}
+
+// ProcInfo 返回某插件的全部子进程实例观测（每 Room 一个实例，含 rebind 后的新实例）。
+// 进程内插件无实例——返回空切片。
+func (g *GoPlugin) ProcInfo(name string) []ProcStatus {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := []ProcStatus{}
+	for _, p := range g.all {
+		if p.recipe.PluginName != name {
+			continue
+		}
+		pid := 0
+		if rc := p.client.ReattachConfig(); rc != nil {
+			pid = rc.Pid
+		}
+		out = append(out, ProcStatus{
+			Pid:       pid,
+			UptimeSec: int64(time.Since(p.startedAt).Seconds()),
+			Restarts:  p.restarts,
+			Exited:    p.client.Exited(),
+		})
+	}
+	return out
 }
 
 func recipe(name string) (spi.Recipe, bool) {
@@ -161,7 +196,9 @@ func (c *control) Rebind() (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	prev := c.p.restarts
 	c.p = np // 换绑：后续 Exited/Close 作用于新子进程
+	np.restarts = prev + 1
 	return np.raw, nil
 }
 
