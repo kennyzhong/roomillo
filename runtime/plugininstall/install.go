@@ -51,6 +51,7 @@ type Info struct {
 	InstalledAt string   `json:"installed_at,omitempty"`
 	HasFrontend bool     `json:"has_frontend"`
 	Rooms       []string `json:"rooms"`
+	Upstream    string   `json:"upstream,omitempty"` // F3/F4 反代目标（端口展示与观测用）
 }
 
 // Manager 管 installed/ 目录与 spi 注册表。
@@ -337,7 +338,7 @@ func (m *Manager) List() []Info {
 	dyn := m.installedTypes()
 	for _, r := range spi.All() {
 		info := Info{Type: r.Type, Name: r.DisplayName, Source: "builtin",
-			Backend: backendOf(r), HasFrontend: m.hasFrontend(r.Type)}
+			Backend: backendOf(r), Upstream: r.Upstream, HasFrontend: m.hasFrontend(r.Type)}
 		if dir, ok := dyn[r.Type]; ok {
 			info.Source = "dynamic"
 			info.Path = dir

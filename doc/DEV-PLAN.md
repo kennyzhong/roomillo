@@ -84,6 +84,30 @@ P1 含 **存量应用适配样例**（§13/D22：core sdk-free 两 main 经动�
   canvas=1，疑似 fortune-sheet 窄布局家族问题，待用户真实环境复现再查。
 - 诊断工具沉淀：e2e/probe_setcell_test.go（向指定房间注入 set_cell 的探针，可复用）。
 
+**2026-10-10 深夜增补（孤儿子进程根治，用户实测驱动）**：宿主强杀（taskkill //F）后
+  per-Room 插件子进程大量孤儿（一次清出 14 个）——根因：Windows 无 Pdeathsig，
+  go-plugin 未实现 Job Object，子进程回收只在宿主体面退出时跑。
+  修复：`runtime/provider/goplugin/job_windows.go`——宿主启动时创建 **Job Object
+  （KILL_ON_JOB_CLOSE）**，每个子进程 spawn 后按 ReattachConfig().Pid 加入；
+  宿主以任何方式退出 → 内核回收全部子进程。
+  实测：spawn 后强杀宿主 → 子进程被内核回收（修复前存活）。两个坑：
+  ①x/sys 的 Basic 变体 SetInformationJobObject 报"参数错误"——用 **EXTENDED 变体**实测通过；
+  ②强杀宿主前宽限期内的子进程存活属设计语义（Room 活着子进程活着）。
+  非 Windows 桩：job_other.go（Pdeathsig 接入待做）。
+**2026-10-10 增补（插件进程查看 V1，用户定调优先）**：详情端点
+  GET /api/plugins/{type} 富化为观测元指标（info/processes/rooms/proxy/jobs_running
+  ——数据全部来自宿主结构性信息，rtdb 内容与任务内容不展示）；goplugin ProcInfo
+  （pid/uptime/restarts/exited，rebind 累计）；container room.typeName+memberN 原子
+  成员计数+RoomSummaries(type)；proxy per-upstream 计数（Requests/Errors atomic）；
+  管理页行内"详情"展开（进程/房间/反代/任务区块）+ rtdb 启用徽标 + 宿主任务计数徽标。
+  语义：子进程实例按 Room 惰性拉起——无人打开时 processes 为空是正确状态。
+  手风琴详情（2026-10-10 用户定调）：行内只留名字/状态/操作；元数据（type/displayName/
+  pluginName/featureName/subprocess/backend/version/rooms/proxy/jobs）全部外置到
+  **手风琴详情**（同时只开一个）；管理页改名 = manifest display_name 全局生效，
+  与侧边栏本机标签（P7）分层。
+  内存采样限制：GetProcessMemoryInfo（psapi 手写）在本环境报 INSUFFICIENT_BUFFER
+  （cb=64 正确仍拒绝）——WorkingSetBytes 恒 0（前端显示 "—"），CPU 时间可用；
+  V3 决策点：gopsutil 依赖或 K32 变体深查。
 **2026-10-09 深夜增补（四插件全部子进程化，用户定调）**：
 - kit 扩展：`channel.FrameNotify`（payload={members,env}，宿主解出后 ctx.Notify——
   C1 定向单播跨进程对应物，未知帧型旧宿主忽略前向兼容）+ `dynamic.Server.Notify/After`

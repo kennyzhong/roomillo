@@ -119,10 +119,18 @@ func (g *GoPlugin) launch(name string) (*proc, error) {
 
 // ProcStatus 是一个子进程实例的观测快照（管理页进程查看用）。
 type ProcStatus struct {
-	Pid       int   `json:"pid"`
-	UptimeSec int64 `json:"uptime_sec"`
-	Restarts  int   `json:"restarts"`
-	Exited    bool  `json:"exited"`
+	Pid             int     `json:"pid"`
+	UptimeSec       int64   `json:"uptime_sec"`
+	Restarts        int     `json:"restarts"`
+	Exited          bool    `json:"exited"`
+	WorkingSetBytes uint64  `json:"working_set_bytes"`
+	CpuSec          float64 `json:"cpu_sec"`
+}
+
+// ProcMetrics 是单进程资源指标（内存/ CPU 时间），平台相关采样见 metrics_*.go。
+type ProcMetrics struct {
+	WorkingSetBytes uint64
+	CpuSec          float64
 }
 
 // ProcInfo 返回某插件的全部子进程实例观测（每 Room 一个实例，含 rebind 后的新实例）。
@@ -139,11 +147,18 @@ func (g *GoPlugin) ProcInfo(name string) []ProcStatus {
 		if rc := p.client.ReattachConfig(); rc != nil {
 			pid = rc.Pid
 		}
+		m, merr := procMetricsByPid(pid)
+		if merr != nil {
+			slog.Warn("goplugin: 进程指标采样失败", "pid", pid, "err", merr)
+			m = ProcMetrics{} // 采样失败降级为零值（进程可能刚退出）
+		}
 		out = append(out, ProcStatus{
-			Pid:       pid,
-			UptimeSec: int64(time.Since(p.startedAt).Seconds()),
-			Restarts:  p.restarts,
-			Exited:    p.client.Exited(),
+			Pid:             pid,
+			UptimeSec:       int64(time.Since(p.startedAt).Seconds()),
+			Restarts:        p.restarts,
+			Exited:          p.client.Exited(),
+			WorkingSetBytes: m.WorkingSetBytes,
+			CpuSec:          m.CpuSec,
 		})
 	}
 	return out
