@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -98,6 +99,13 @@ func (g *GoPlugin) launch(name string) (*proc, error) {
 	if err != nil {
 		cfg.Kill()
 		return nil, fmt.Errorf("goplugin %q: 握手失败: %w", name, err)
+	}
+	// Windows 孤儿防护：子进程加入宿主 Job Object（KILL_ON_JOB_CLOSE）——
+	// 宿主强杀/崩溃时内核回收子进程（job_windows.go）。pid 取自 ReattachConfig。
+	if rc := cfg.ReattachConfig(); rc != nil && rc.Pid > 0 {
+		if err := assignChildToHostJob(rc.Pid); err != nil {
+			slog.Warn("goplugin: 子进程未能加入宿主 Job Object（孤儿风险）", "plugin", name, "pid", rc.Pid, "err", err)
+		}
 	}
 	raw, err := rpcClient.Dispense(name)
 	if err != nil {
