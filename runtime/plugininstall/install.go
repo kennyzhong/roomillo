@@ -202,6 +202,11 @@ func (m *Manager) RegisterForm(f FormMeta, upstream, identity string) (*manifest
 	if f.Type == "" {
 		return nil, fmt.Errorf("type 必填")
 	}
+	// 名称类字段 fail-closed（与 Rename 同规，2026-10-10 补）：GBK 控制台的 curl
+	// 会发坏字节，Go json/表单解析静默替换 U+FFFD——入库前显式拒绝。
+	if !utf8.ValidString(f.Name) || !utf8.ValidString(f.Type) {
+		return nil, fmt.Errorf("type/name 含非法 UTF-8 字节")
+	}
 	if identity == "" {
 		identity = "id"
 	}
@@ -473,6 +478,11 @@ func (m *Manager) loadInstalled(typeName string) (*manifest.Manifest, string, er
 func (m *Manager) validate(mf *manifest.Manifest, dir string) error {
 	if err := mf.Validate(m.goos, m.isEngine); err != nil {
 		return err
+	}
+	// 名称类字段 fail-closed（与 Rename 同规）：zip 内 plugin.json 若含坏字节，
+	// json 解析会静默替换 U+FFFD——入库前显式拒绝。
+	if !utf8.ValidString(mf.Type) || !utf8.ValidString(mf.DisplayName) {
+		return fmt.Errorf("manifest type/display_name 含非法 UTF-8 字节")
 	}
 	switch mf.Backend {
 	case manifest.BackendSubprocess:

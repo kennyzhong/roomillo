@@ -1,7 +1,10 @@
 <script setup>
 // ConsoleView（P4a 基础版，PLUGIN-CONSOLE-DESIGN §4）——单一日志流 + 过滤器。
-// SSE：/api/console/stream（EventSource 自带重连 + Last-Event-ID 补齐）；
-// 慢消费被总线断开 = 通道关闭 = 浏览器自动重连，从 ring 补齐，前端无感。
+// 日志流走 WebSocket（2026-10-10 由 SSE 迁移，用户定调：流式通道统一 WS 家族）：
+// 首帧 {"op":"subscribe","level","sources","lastEventId"} → 服务端从 ring 补齐再转实时。
+// desktop：WebView→assetserver 不支持 upgrade——ws-config 下发 httpBase+ticket，
+// WS 直连回环（与 gate 数据面同型）；server 形态同源 cookie。
+// 断线手动重连（EventSource 自动的互斥物），带 lastEventId 增量补齐。
 import { onMounted, onUnmounted, ref, watch, nextTick } from 'vue'
 
 const entries = ref([])
@@ -14,9 +17,10 @@ const status = ref('connecting')
 const listEl = ref(null)
 const MAX = 2000
 
-let es = null
-// desktop：WebView→assetserver 不支持流式响应（与 WS 同因）——ws-config 下发
-// httpBase+ticket 时 EventSource 直连回环（跨源，凭据走 ?ticket=，端点已放 CORS）。
+let ws = null
+let reconnectTimer = null
+let lastSeq = 0 // 最后收到的 entry seq——重连时增量补齐
+// desktop 直连参数（ws-config 下发；server 形态为空走同源）
 const direct = ref({ base: '', ticket: '' })
 
 async function loadDirect() {
@@ -30,23 +34,44 @@ async function loadDirect() {
   }
 }
 
-function openStream() {
-  if (es) es.close()
+function openStream(fromSeq = 0) {
+  if (ws) { ws.onclose = null; ws.close() }
+  clearTimeout(reconnectTimer)
   status.value = 'connecting'
-  const srcParam = source.value ? `&sources=${encodeURIComponent(source.value)}` : ''
-  const auth = direct.value.ticket ? `&ticket=${encodeURIComponent(direct.value.ticket)}` : ''
-  es = new EventSource(`${direct.value.base}/api/console/stream?level=${encodeURIComponent(level.value)}${srcParam}${auth}`)
-  es.onopen = () => (status.value = 'live')
-  es.onerror = () => (status.value = 'reconnecting')
-  es.onmessage = (ev) => {
+  const auth = direct.value.ticket ? `?ticket=${encodeURIComponent(direct.value.ticket)}` : ''
+  ws = new WebSocket(`${direct.value.base}/api/console/ws${auth}`)
+  ws.onopen = () => {
+    ws.send(
+      JSON.stringify({
+        op: 'subscribe',
+        level: level.value,
+        sources: source.value ? [source.value] : [],
+        lastEventId: fromSeq,
+      })
+    )
+  }
+  ws.onclose = () => {
+    // 手动重连（EventSource 的自动重连同义务），1s 退避；filter 变更时 openStream 前 ws 置 null
+    if (!ws) return
+    status.value = 'reconnecting'
+    reconnectTimer = setTimeout(() => openStream(lastSeq), 1000)
+  }
+  ws.onmessage = (ev) => {
+    let m
     try {
-      const entry = JSON.parse(ev.data)
-      if (source.value && entry.source !== source.value) return
-      entries.value.push(entry)
+      m = JSON.parse(ev.data)
+    } catch {
+      return // 忽略坏帧
+    }
+    if (m.op === 'entry' && m.e?.seq) {
+      if (m.e.seq <= lastSeq && fromSeq > 0) return // 重放去重
+      lastSeq = m.e.seq
+      if (source.value && m.e.source !== source.value) return
+      entries.value.push(m.e)
       if (entries.value.length > MAX) entries.value.splice(0, entries.value.length - MAX)
       status.value = 'live'
-    } catch {
-      /* 忽略坏行 */
+    } else if (m.op === 'keep' && ws?.readyState === 1) {
+      status.value = 'live'
     }
   }
 }
@@ -62,11 +87,14 @@ async function loadSources() {
 
 function clear() {
   entries.value = []
+  lastSeq = 0 // 清屏后重连从头回放
 }
 
+// 过滤变更：清空 + 从头回放（与服务端 ring 全量对齐）
 watch([source, level], () => {
   entries.value = []
-  openStream()
+  lastSeq = 0
+  openStream(0)
 })
 watch(onlyErr, () => {})
 watch(
@@ -86,9 +114,14 @@ function onScroll() {
 onMounted(async () => {
   await loadDirect() // 先拿 desktop 直连参数，再建流
   loadSources()
-  openStream()
+  openStream(0)
 })
-onUnmounted(() => es?.close())
+onUnmounted(() => {
+  if (ws) ws.onclose = null // 卸载不触发重连
+  ws?.close()
+  ws = null
+  clearTimeout(reconnectTimer)
+})
 </script>
 
 <template>

@@ -6,6 +6,7 @@ import AppHost from './views/AppHost.vue'
 import ConsoleView from './views/ConsoleView.vue'
 import PluginManageView from './views/PluginManageView.vue'
 import JobsView from './views/JobsView.vue'
+import SystemView from './views/SystemView.vue'
 import LoginView from './views/LoginView.vue'
 import { fetchApps } from './shell/registry.js'
 import { whoami, logout } from './shell/auth.js'
@@ -94,6 +95,7 @@ const hideNav = computed(() => apps.value.length <= 1)
       <ConsoleView v-else-if="current === '__console'" />
       <PluginManageView v-else-if="current === '__plugins'" />
       <JobsView v-else-if="current === '__jobs'" />
+      <SystemView v-else-if="current === '__system'" />
       <AppHost v-else :apps="apps" :current="current" :theme="theme" :identity="identity" />
     </main>
   </div>

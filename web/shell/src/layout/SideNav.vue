@@ -223,6 +223,14 @@ function open(a) {
     >
       ⏳ 任务
     </button>
+    <button
+      class="nav-item"
+      :class="{ active: current === '__system' }"
+      title="运行时信息 / 端口 / 反代规则"
+      @click="$emit('open', '__system')"
+    >
+      📡 系统
+    </button>
 
     <div class="foot">
       <template v-if="editing">

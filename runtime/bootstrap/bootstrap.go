@@ -14,11 +14,14 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strconv"
+	"runtime"
 	"strings"
 	"time"
 
 	"context"
+
+	"github.com/coder/websocket"
+
 	"roomillo/runtime/auth"
 	"roomillo/runtime/console"
 	"roomillo/runtime/container"
@@ -63,6 +66,9 @@ type Options struct {
 // apiMaxBodyBytes 插件 API 面请求体上限（8MiB，量级参考 diwan updatelog 帧；
 // ARCHITECTURE.md §4.5：per-type 可调留给插件侧）。
 const apiMaxBodyBytes = 8 << 20
+
+// startTime 宿主进程起点（/api/system uptime 用）。
+var startTime = time.Now()
 
 // pluginListEntry 是管理列表条目：注册表 Info + 进程观测摘要（行内直读，
 // 免 N+1 详情拉取）。Procs 只含子进程实例；upstream 端口来自注册的 URL。
@@ -298,55 +304,62 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 
-	mux.HandleFunc("/api/console/stream", func(w http.ResponseWriter, r *http.Request) {
-		// desktop：EventSource 跨源直连回环（assetserver 不支持流式响应）——
-		// 凭据走 ?ticket=（与 gate WS 同型，cookie 在 wails.localhost 域带不过来）；
-		// ticket 即凭据（/api/ws-config 需登录才发），故 CORS 放开不引入风险。
-		// server 形态 WSBase 为空，同源 cookie 路径不变。
-		if opts.WSBase != "" {
-			w.Header().Set("Access-Control-Allow-Origin", "*")
-		}
+	mux.HandleFunc("/api/console/ws", func(w http.ResponseWriter, r *http.Request) {
+		// Console 日志流走 WebSocket（2026-10-10 由 SSE 迁移——用户定调：流式通道
+		// 统一 WS 家族，消灭 SSE 分支）。凭证双路与 gate 同型：
+		//   server：同源 cookie；
+		//   desktop：?ticket=（WebView→assetserver 不支持 upgrade/流式，前端直连回环）。
+		// 协议：首帧客户端 {"op":"subscribe","level":..,"sources":[..],"lastEventId":N}
+		// → 服务端回放 ring（lastEventId 之后）再转实时；每条 {"op":"entry","e":{...}}；
+		// 15s keepalive {"op":"keep"}；慢消费被总线断开→关连接，客户端带 lastEventId 重连补齐。
 		if _, ok := sessions.FromRequest(r); !ok {
 			if _, ok := sessions.Validate(r.URL.Query().Get("ticket")); !ok {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
 		}
-		flusher, ok := w.(http.Flusher)
-		if !ok {
-			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		conn, err := websocketAccept(w, r)
+		if err != nil {
+			log.Warn("console ws 升级失败", "err", err)
 			return
 		}
-		q := r.URL.Query()
-		var sources []string
-		for _, s := range strings.Split(q.Get("sources"), ",") {
-			if strings.TrimSpace(s) != "" {
-				sources = append(sources, s)
+		defer conn.Close(websocket.StatusNormalClosure, "")
+
+		// 首帧订阅参数
+		var subReq struct {
+			Op          string   `json:"op"`
+			Level       string   `json:"level"`
+			Sources     []string `json:"sources"`
+			LastEventID uint64   `json:"lastEventId"`
+		}
+		_, data, err := conn.Read(r.Context())
+		if err != nil {
+			return
+		}
+		if err := json.Unmarshal(data, &subReq); err != nil || subReq.Op != "subscribe" {
+			_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"op":"error","msg":"first frame must be subscribe"}`))
+			return
+		}
+		if subReq.Level == "" {
+			subReq.Level = "INFO"
+		}
+
+		writeMsg := func(v any) bool {
+			b, err := json.Marshal(v)
+			if err != nil {
+				return false
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second) // 单条写超时防慢消费者拖死
+			defer cancel()
+			return conn.Write(ctx, websocket.MessageText, b) == nil
+		}
+
+		for _, e := range bus.Replay(subReq.LastEventID, subReq.Sources, subReq.Level) {
+			if !writeMsg(map[string]any{"op": "entry", "e": e}) {
+				return
 			}
 		}
-		level := q.Get("level")
-		if level == "" {
-			level = "INFO"
-		}
-
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.WriteHeader(http.StatusOK)
-		writeSSE(w, console.Entry{}, true) // 重连注释行：立即确立流
-
-		last := uint64(0)
-		if v := r.Header.Get("Last-Event-ID"); v != "" {
-			last, _ = strconv.ParseUint(v, 10, 64)
-		}
-		if v := q.Get("lastEventId"); v != "" {
-			last, _ = strconv.ParseUint(v, 10, 64)
-		}
-		for _, e := range bus.Replay(last, sources, level) {
-			writeSSE(w, e, false)
-		}
-		flusher.Flush()
-
-		sub := bus.Subscribe(sources, level)
+		sub := bus.Subscribe(subReq.Sources, subReq.Level)
 		defer bus.Cancel(sub)
 		keep := time.NewTicker(15 * time.Second)
 		defer keep.Stop()
@@ -354,13 +367,15 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 			select {
 			case e, ok := <-sub.Chan():
 				if !ok {
-					return // 慢消费被断开：客户端重连补齐
+					return // 慢消费被断开：客户端带 lastEventId 重连补齐
 				}
-				writeSSE(w, e, false)
-				flusher.Flush()
+				if !writeMsg(map[string]any{"op": "entry", "e": e}) {
+					return
+				}
 			case <-keep.C:
-				_, _ = io.WriteString(w, ": keepalive\n\n")
-				flusher.Flush()
+				if !writeMsg(map[string]any{"op": "keep"}) {
+					return
+				}
 			case <-r.Context().Done():
 				return
 			}
@@ -379,6 +394,46 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(apps)
+	})
+
+	// 系统信息（PC 端系统视图）：运行时元数据 + 反代规则/计数。只含宿主结构性
+	// 信息（观测边界同管理页——rtdb 内容与任务内容不在此展示）。
+	mux.HandleFunc("GET /api/system", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := sessions.FromRequest(r); !ok {
+			plugininstall.HTTPError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		rules := []map[string]any{}
+		for _, rec := range spi.All() {
+			if rec.Upstream == "" {
+				continue // 反代规则只列 upstream 形态（F3/F4）
+			}
+			grade := "id"
+			if rec.Permissions != nil && rec.Permissions.Identity != "" {
+				grade = rec.Permissions.Identity
+			}
+			st := proxyH.Stats(rec.Type)
+			rules = append(rules, map[string]any{
+				"type": rec.Type, "name": rec.DisplayName,
+				"upstream": rec.Upstream, "prefixes": rec.ProxyPrefixes,
+				"identity": grade, "requests": st.Requests, "errors": st.Errors,
+			})
+		}
+		plugininstall.HTTPData(w, map[string]any{
+			"host": map[string]any{
+				"version":    opts.HostVersion,
+				"goos":       runtime.GOOS,
+				"goarch":     runtime.GOARCH,
+				"numCPU":     runtime.NumCPU(),
+				"goroutines": runtime.NumGoroutine(),
+				"heapMB":     int64(ms.HeapAlloc) >> 20,
+				"sysMB":      int64(ms.Sys) >> 20,
+				"uptimeSec":  int64(time.Since(startTime).Seconds()),
+			},
+			"proxy": rules,
+		})
 	})
 
 	// 插件 API 面（D1b，app/ARCHITECTURE.md §4.5）：
@@ -678,14 +733,10 @@ func readFormMeta(r *http.Request) *plugininstall.FormMeta {
 	return meta
 }
 
-// writeSSE 写一条 Server-Sent Event；comment=true 时输出注释行（用于立即冲开响应头）。
-func writeSSE(w io.Writer, e console.Entry, comment bool) {
-	if comment {
-		_, _ = io.WriteString(w, ": stream\n\n")
-		return
-	}
-	data, _ := json.Marshal(e)
-	_, _ = fmt.Fprintf(w, "id: %d\ndata: %s\n\n", e.Seq, data)
+// websocketAccept：Console WS 的升级入口（gate 自有升级器，这里独立一份；
+// Origin 校验同 gate 关闭——desktop 的 wails.localhost≠Host，身份已由 cookie/ticket 把守）。
+func websocketAccept(w http.ResponseWriter, r *http.Request) (*websocket.Conn, error) {
+	return websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 }
 
 func shellSub(static fs.FS, webDir string) fs.FS {
