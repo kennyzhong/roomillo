@@ -105,9 +105,10 @@ P1 含 **存量应用适配样例**（§13/D22：core sdk-free 两 main 经动�
   pluginName/featureName/subprocess/backend/version/rooms/proxy/jobs）全部外置到
   **手风琴详情**（同时只开一个）；管理页改名 = manifest display_name 全局生效，
   与侧边栏本机标签（P7）分层。
-  内存采样限制：GetProcessMemoryInfo（psapi 手写）在本环境报 INSUFFICIENT_BUFFER
-  （cb=64 正确仍拒绝）——WorkingSetBytes 恒 0（前端显示 "—"），CPU 时间可用；
-  V3 决策点：gopsutil 依赖或 K32 变体深查。
+  内存采样限制：~~GetProcessMemoryInfo 报 INSUFFICIENT_BUFFER~~ **已解决（2026-10-10）**：
+  要求 cb ≥ sizeof(EX)=72（文档称 64 即可，实测拒绝）——EX 结构顺带拿 PRIVATE_USAGE
+  （比 WorkingSet 更接近任务管理器口径）；CPU 时间曾因 Filetime.Nanoseconds() 减
+  epoch 偏移输出负值，改裸值手算（metrics_windows.go 注释有完整记录）。
 **2026-10-09 深夜增补（四插件全部子进程化，用户定调）**：
 - kit 扩展：`channel.FrameNotify`（payload={members,env}，宿主解出后 ctx.Notify——
   C1 定向单播跨进程对应物，未知帧型旧宿主忽略前向兼容）+ `dynamic.Server.Notify/After`
@@ -178,6 +179,47 @@ demo 任务 running→progress→cancel→done 全链路 curl+浏览器验证；
 | slg_perf_catch TPS 调度器 | HTTP 契约已定稿（README） | 用 timer 姿势（ctx.After 自续期）即可，**不依赖 C3** |
 | gd_editor backend | Python 沙盒执行 = 长任务 | **建议等 C3**（JobRunner cast/reply 正好承载脚本执行） |
 | SLG 移植 S1→S2→S3 | 用户手动（PORTING-NOTES 是指南） | 按需咨询；S2 可借 F4 混合形态先挂壳 |
+
+**2026-10-10 晚增补（观测收尾 + 握手修复 + 流式统一 + 系统视图；代码未提交等发话）**：
+- **V1 进程观测完整落地**：/api/plugins 列表混入 procs（pid/内存/CPU/uptime/重启/exited）
+  + port（upstream URL 解析）——行内直读免 N+1；前端指标行 + 10s 可见性轮询 + 内置区
+  状态点接 statusOf；Win32 双坑（psapi EX 72B、Filetime 裸值）记档 metrics_windows.go。
+- **iframe 握手三 bug（非必现"插件加载不出来"根因）**：AppFrame init 串台（querySelector
+  第一个 iframe）→ 只发自身 frameEl；ready 无来源校验 → contentWindow 比对+ERROR 留痕；
+  15s 超时定时器从未设置 → 恢复。example_crud 前端（无构建）**从未实现握手**（WS 正常
+  join 但不发 hello/ready）→ index.html 补内联握手。
+- **全链路诊断通道**：shell-client 导出 shellDiag（app 侧 POST client-log，source=app/<type>）；
+  AppFrame clog（frame/<type>）；slg ws.ts join 链打点参考实现；gate.go 错误路径全部落日志
+  （401/首帧非 join/unknown type/GetOrCreate/读循环退出/mailbox full）。
+- **Console 流 SSE→WS（用户定调：流式统一 WS 家族）**：/api/console/ws（subscribe 帧 +
+  ring 回放 + keepalive + 慢消费断开）；前端手动重连 + lastEventId 增量；desktop 直连回环
+  + ticket 与 gate 同型；PLUGIN-CONSOLE-DESIGN §4.4/端点表/决策#1 已带日期修订。
+- **系统视图（📡 系统）**：/api/system（运行时元数据 + 反代规则/计数）；SystemView 双形态
+  = 防火墙式规则表 / 从活注册表生成 nginx conf 预览（strip-prefix 与宿主语义一致，身份头
+  占位标注未决项 #1）。
+- **UTF-8 fail-closed 补漏**：RegisterForm 与 zip validate 对 type/display_name 校验
+  （GBK 控制台 curl 实测把乱码写进 manifest——rename 有校验，install 路径漏了）。
+- **未决项 #1 设计草案**：app/doc/FILE-TOKEN-DESIGN.md（三入口威胁模型 + cloudillo 对照 +
+  scope 白名单 fail-closed + per-plugin secret vs JWKS 决策点 + T1-T4 分阶段）——待评审。
+
+**2026-10-10 深夜增补（未决项 #1 T1-T4 落地，e2e 全绿；代码未提交等发话）**：
+- **T1**：`runtime/auth/token.go`——HS256 六 claims（golang-jwt/jwt/v5，入 runtime 子模块）；
+  scope 白名单 fail-closed（app:<type>:<grade> / room:<roomId>:<grade> / host:console 三族）；
+  两阶段选密钥验签（未验签读 scope→app 域用 per-plugin 密钥、其余宿主密钥→验签）；
+  EnsurePluginSecret 生成+落盘 installed/<type>/shared_secret（0600，upstreamLookup 首遇分发）。
+- **T2**：proxy 注入 `X-Roomillo-Token`（300s + 80%=240s 缓存重铸），明头 X-Roomillo-Identity/User
+  **删除**（一步到位，用户拍板）；演示验签上游 build/demo-upstream.py——穿代理 verified=true
+  identity=dzq scope=app:demo_upstream:id，裸访问 verified=false。
+- **T3**：gate 三路凭证（cookie/全会话 ticket/scoped token）+ fail-closed（scope 只放 room 族、
+  join roomId 必须匹配——token 只开被铸的那扇门）；WSMember.Identity + RoomSummary.Names
+  上管理页详情。gate_token_test e2e：对房 ack/错房拒/console 族升级 401/Names=[bob]。
+- **T4**：`GET /api/access-token?scope=`（会话铸 scoped，白名单外 400）；ws-config `?scope=`
+  scoped ticket（server 形态不发票不变）；console/ws scope 必须 host:console（401 拒其它）；
+  前端接线：slg ws.ts `?scope=room:<ROOM_ID>`、ConsoleView `?scope=host:console`、
+  PluginManageView 显示 Names。
+- **坑**：app/go.mod 的 `replace roomillo/runtime => ./runtime` + runtime/go.mod 是**已提交的
+  per-dir 模块架构**（误删过一次）——runtime 包的测试/构建须在 runtime/ 内 GOWORK=off 跑
+  （go.work use 不含 runtime）；jwt 依赖进 runtime/go.mod 而非 app/go.mod。
 
 ## 8. 持续后置项（不排期）
 

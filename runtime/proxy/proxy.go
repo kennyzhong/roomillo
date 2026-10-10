@@ -3,13 +3,12 @@
 //
 // 铁律不变：反代长在宿主内（会话鉴权后转发），nginx 边缘只准反代 Go。
 // URL 透明：默认 strip-prefix（上游视角路径原样）；透传 X-Forwarded-Prefix/
-// Proto/Host 与 X-Roomillo-*（按 permissions.identity 分级注入）；剥离
+// Proto/Host，身份注入 = 签名 X-Roomillo-Token（FILE-TOKEN-DESIGN T2，无明头）；剥离
 // roomillo 会话 cookie 不转发。WS upgrade 与 SSE 由 httputil.ReverseProxy +
 // FlushInterval=-1 承载。观测：4xx/5xx 进 Console 总线（ERROR）。
 package proxy
 
 import (
-	"fmt"
 	"log/slog"
 	"sync/atomic"
 	"net/http"
@@ -17,6 +16,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"roomillo/runtime/console"
 )
@@ -26,13 +26,19 @@ type Target struct {
 	URL         string   // 上游 base（http://host:port）
 	Prefixes    []string // 空 = 整树反代；非空 = 仅这些子前缀（F4 混合）
 	Identity    string   // "none" | "id"（默认） | "profile"
-	IdentityID  string   // 注入 X-Roomillo-Identity 的值（会话身份）
+	IdentityID  string   // 会话身份（写入 X-Roomillo-Token 的 sub）
 	DisplayName string
 }
 
 // Lookup 按 /apps/<type> 的 type 查目标（宿主实现：即时读 spi 注册表）。
 // 传入 r 供宿主提取会话身份（IdentityID）。
 type Lookup func(typeName string, r *http.Request) (Target, bool)
+
+// TokenMinter 宿主签发 scoped token 的能力（结构化接口，auth.Manager 天然满足；
+// FILE-TOKEN-DESIGN §3：scope=app:<type>:<grade>，300s）。
+type TokenMinter interface {
+	MintToken(identity, scope string, ttl time.Duration) (string, error)
+}
 
 type handler struct {
 	lookup Lookup
@@ -59,8 +65,16 @@ type Handler struct {
 	lookup Lookup
 	bus    *console.Bus
 	log    *slog.Logger
+	minter TokenMinter
 	mu     sync.Mutex
 	stats  map[string]*UpstreamStats
+	tokens map[string]cachedToken // key=identity|type|grade —— 80% 生命期内复用
+}
+
+// cachedToken 签名头缓存项（300s token，240s 后重铸）。
+type cachedToken struct {
+	val       string
+	refreshAt time.Time
 }
 
 // Stats 读取某类型的计数快照（无记录返回零值）。
@@ -91,11 +105,34 @@ func (h *Handler) count(typeName string, failed bool) {
 }
 
 // New 构造反代处理器。
-func New(lookup Lookup, bus *console.Bus, log *slog.Logger) *Handler {
+// New 构造反代处理器。minter 为宿主 token 签发能力（auth.Manager）；
+// nil = 不注入身份头（纯静态回落形态）。
+func New(lookup Lookup, bus *console.Bus, log *slog.Logger, minter TokenMinter) *Handler {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Handler{lookup: lookup, bus: bus, log: log}
+	return &Handler{lookup: lookup, bus: bus, log: log, minter: minter}
+}
+
+// identityToken 取（或缓存续铸）该身份对该 upstream 的 scoped 签名头。
+// 300s token、240s（80%）重铸——cloudillo 03 §4.1 的宿主侧对应物；
+// 签发失败 fail-closed（宁可 500 也不裸转发）。
+func (h *Handler) identityToken(typeName, identity, grade string) (string, error) {
+	key := identity + "|" + typeName + "|" + grade
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if c, ok := h.tokens[key]; ok && time.Now().Before(c.refreshAt) {
+		return c.val, nil
+	}
+	tok, err := h.minter.MintToken(identity, "app:"+typeName+":"+grade, 300*time.Second)
+	if err != nil {
+		return "", err
+	}
+	if h.tokens == nil {
+		h.tokens = map[string]cachedToken{}
+	}
+	h.tokens[key] = cachedToken{val: tok, refreshAt: time.Now().Add(240 * time.Second)}
+	return tok, nil
 }
 
 // Handle 处理一条 /apps/<type>/** 请求；返回 false = 不归反代（调用方回落静态）。
@@ -126,6 +163,22 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) bool {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return true
 	}
+	// T2（FILE-TOKEN-DESIGN）：身份注入 = 签名 token，一步到位无明头。
+	// 上游验签后从 sub 取身份、scope 取 app:<type>:<grade>。签发失败 = 拒绝转发。
+	token := ""
+	if identity != "" {
+		grade := t.Identity
+		if grade == "" {
+			grade = "id"
+		}
+		token, err = h.identityToken(typeName, identity, grade)
+		if err != nil {
+			h.log.Error("upstream token 签发失败", "type", typeName, "err", err)
+			h.count(typeName, true)
+			http.Error(w, "identity token unavailable", http.StatusInternalServerError)
+			return true
+		}
+	}
 	proxy := &httputil.ReverseProxy{
 		FlushInterval: -1, // SSE/流式即时冲刷
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -135,12 +188,8 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) bool {
 			pr.Out.Host = ""
 			pr.Out.Header.Set("X-Forwarded-Prefix", "/apps/"+typeName)
 			pr.Out.Header.Set("X-Forwarded-Proto", schemeOf(r))
-			switch t.Identity {
-			case "profile":
-				pr.Out.Header.Set("X-Roomillo-Identity", identity)
-				pr.Out.Header.Set("X-Roomillo-User", fmt.Sprintf(`{"id":%q,"display_name":%q}`, identity, identity))
-			case "id", "":
-				pr.Out.Header.Set("X-Roomillo-Identity", identity)
+			if token != "" {
+				pr.Out.Header.Set("X-Roomillo-Token", token)
 			}
 			stripSessionCookie(pr.Out.Header, "roomillo_session")
 		},

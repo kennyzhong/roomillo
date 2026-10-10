@@ -37,15 +37,27 @@ type IdentitySource interface {
 }
 
 type Manager struct {
-	store  SessionStore
-	source IdentitySource
+	store        SessionStore
+	source       IdentitySource
+	tokenSecret  []byte         // scoped token 签名密钥（进程启动随机生成——token 跨重启即失效，与会话内存态同生命周期）
+	pluginSecrets pluginSecrets // per-plugin 验签密钥（见 token.go：app 域 token 按插件密钥签发）
+
 }
 
-func New(store SessionStore) *Manager { return &Manager{store: store} }
+func New(store SessionStore) *Manager { return newMgr(store, nil) }
 
 // NewWithSource 装配身份验证源（server 多人容器形态：LDAP；PC 端保持 nil）。
 func NewWithSource(store SessionStore, src IdentitySource) *Manager {
-	return &Manager{store: store, source: src}
+	return newMgr(store, src)
+}
+
+func newMgr(store SessionStore, src IdentitySource) *Manager {
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		// 无随机源 = 整个认证体系不可用，直接崩（fail-fast）
+		panic(fmt.Sprintf("auth: token secret 生成失败: %v", err))
+	}
+	return &Manager{store: store, source: src, tokenSecret: secret}
 }
 
 // Login 为身份签发会话令牌。

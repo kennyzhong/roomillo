@@ -65,17 +65,34 @@ func (g *Gate) Handler() http.Handler {
 }
 
 func (g *Gate) serveWS(w http.ResponseWriter, r *http.Request) {
-	// 锁页面数据层：WS 升级前校验会话。两种凭证：
+	// 锁页面数据层：WS 升级前校验凭证。三路（FILE-TOKEN-DESIGN §3，T3）：
 	//   1. cookie（浏览器/同源，自动携带）；
-	//   2. ?ticket=（desktop：WS 直连 127.0.0.1 回环，cookie 不跨 host）。
+	//   2. ?ticket=（desktop：WS 直连 127.0.0.1 回环，cookie 不跨 host——全会话票据）；
+	//   3. ?token= / ?ticket= 携带 scoped JWT（room:<roomId>:<grade>，收窄后的 app 票据）。
+	// 身份随成员入 Room（cN↔identity，审计/展示口径）。
+	var identity, scope string
+	var scopeOK bool
 	if g.auth != nil {
-		if _, ok := g.auth.FromRequest(r); !ok {
-			if _, ok := g.auth.Validate(r.URL.Query().Get("ticket")); !ok {
-				// 不再静默：前端只见"连接已关闭"，这里留下服务端一侧的因
-				g.log.Warn("gate: ws 鉴权失败（401）", "remote", r.RemoteAddr)
+		var ok bool
+		if id, ok2 := g.auth.FromRequest(r); ok2 {
+			identity, scope, ok = id, "", true
+		} else {
+			identity, scope, ok = g.auth.QueryCredential(r)
+		}
+		if !ok {
+			// 不再静默：前端只见"连接已关闭"，这里留下服务端一侧的因
+			g.log.Warn("gate: ws 鉴权失败（401）", "remote", r.RemoteAddr)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if scope != "" { // fail-closed：带 scope 的 token 只放 room 族进数据面
+			sc, parseOK := auth.ParseScope(scope)
+			if !parseOK || sc.Kind != auth.ScopeRoom {
+				g.log.Warn("gate: token scope 不适用于数据面", "remote", r.RemoteAddr, "scope", scope)
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
+			scopeOK = true
 		}
 	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
@@ -119,6 +136,14 @@ func (g *Gate) serveWS(w http.ResponseWriter, r *http.Request) {
 		writeEnv(r.Context(), conn, errorEnv(env, types.ErrCodeBadRequest, "unknown room type: "+jr.Type))
 		return
 	}
+	// scoped room token 绑房校验（T3）：token 只开它被铸造的那扇门
+	if scope != "" && scopeOK {
+		if sc, _ := auth.ParseScope(scope); sc.RoomID != jr.Room {
+			g.log.Warn("gate: join 拒绝——token 房间不匹配", "remote", r.RemoteAddr, "token_room", sc.RoomID, "join_room", jr.Room)
+			writeEnv(r.Context(), conn, errorEnv(env, types.ErrCodeBadRequest, "token scope does not cover this room"))
+			return
+		}
+	}
 	cfg.ID = jr.Room
 
 	room, err := g.cs.GetOrCreate(cfg)
@@ -128,7 +153,7 @@ func (g *Gate) serveWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	m := core.NewWSMember("c"+itoa(g.nextID.Add(1)), conn)
+	m := core.NewWSMemberWithIdentity("c"+itoa(g.nextID.Add(1)), conn, identity)
 	defer room.Leave(m.ID())
 	room.Join(m)
 	writeEnv(r.Context(), conn, types.Envelope{
@@ -136,7 +161,7 @@ func (g *Gate) serveWS(w http.ResponseWriter, r *http.Request) {
 		Feature: "container", Op: "join",
 		Payload: []byte(`{"member":"` + m.ID() + `"}`),
 	})
-	g.log.Info("ws member connected", "member", m.ID(), "room", jr.Room)
+	g.log.Info("ws member connected", "member", m.ID(), "room", jr.Room, "identity", identity)
 
 	// 读循环：信封 → 投递 mailbox。连接断开 → Leave（转 mailbox 消息）。
 	for {

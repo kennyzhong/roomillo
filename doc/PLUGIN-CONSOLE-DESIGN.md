@@ -254,10 +254,14 @@ SideNav
 
 ### 4.4 实时传输与缓冲
 
-- **端点**：`GET /api/console/stream?sources=…&level=…`（SSE，单向足够——日志无上行；
-  EventSource 自带断线重连）。会话 cookie 鉴权，bootstrap 集中注册（端点注册不变式）。
+- **端点**：`GET /api/console/ws`（**WebSocket**，2026-10-10 由 SSE 迁移——用户定调
+  "流式通道统一 WS 家族"：desktop 的 assetserver 不支持流式响应，SSE/WS 都要直连回环
+  分支，索性与 gate 数据面同型收敛一条路）。会话 cookie（server）或 `?ticket=`
+  （desktop，与 gate 同型）鉴权，bootstrap 集中注册（端点注册不变式）。
+  协议：首帧客户端 `{"op":"subscribe","level","sources","lastEventId"}` → 服务端回放
+  ring 再转实时；每条 `{"op":"entry","e"}`；15s keepalive `{"op":"keep"}`。
 - **缓冲**：宿主内存 ring buffer（默认全局 20,000 条；PoC 不落盘、不做持久检索）。
-  SSE 重连带 `Last-Event-ID` 增量补发；首次连接先回放 ring 再实时推。
+  断线重连带 `lastEventId` 增量补发；首次连接先回放 ring 再实时推。
 - **历史任务日志**：安装任务的完整日志随 job 保留在内存（最近 50 个 job），向导失败后
   随时回看；超龄即只在 Console 流中留历史行。
 
@@ -286,7 +290,7 @@ SideNav
 
 | 端点 | 说明 |
 |---|---|
-| `GET /api/console/stream`（SSE） | 实时日志流 + ring 回放；参数 sources/level 过滤；Last-Event-ID 续传 |
+| `GET /api/console/ws`（WS） | 实时日志流 + ring 回放；subscribe 帧 sources/level 过滤；lastEventId 续传 |
 | `GET /api/console/sources` | 左树数据：宿主/安装任务（含状态）/插件/Room 树 |
 | （无其他新增） | 管理面五条 API 不变；`GET /api/plugins` 响应增加 `rooms[]`、`last_job` 字段供列表/详情 |
 
@@ -324,7 +328,7 @@ P4c 依赖 P3+P4b；P4d 依赖 P4a；**P7 无前置**（纯 shell 侧，对现�
 
 | # | 决策 | 为什么 |
 |---|---|---|
-| 1 | Console 用 **SSE** 不用 WS | 日志纯单向；复用 /ws 会往 gate 的 Room join 语义里塞宿主级"伪房间"，破坏 feature 路由干净性；EventSource 自带重连 + Last-Event-ID 正好匹配 ring 续传 |
+| 1 | Console 用 **SSE** 不用 WS（2026-10-10 **修订：改独立 WS**） | 原判断：日志纯单向；复用 /ws 会往 gate 的 Room join 语义里塞宿主级"伪房间"，破坏 feature 路由干净性；EventSource 自带重连 + Last-Event-ID 正好匹配 ring 续传。<br>**修订**：desktop 形态 assetserver 不支持流式响应，SSE 与 WS 一样都要走"直连回环 + ticket"分支——SSE 的相对优势消失；用户定调流式通道统一 WS 家族（**仍不进 gate /ws**，独立端点 `/api/console/ws` 保留"伪房间"隔离），重连与 lastEventId 续传由前端手动实现（语义同 EventSource） |
 | 2 | 日志**单一流 + 过滤器**，不做每来源独立页签 | Jenkins console 是"一次运行的整体叙事"；宿主/插件/Room 事件在时间线上交织才有诊断价值（崩溃 rebind 前后的上下文） |
 | 3 | 管理页/Console 是**宿主视图**，不做成插件 | 它们管理插件本身，做成插件自举循环（自己装卸自己）；且须在 /api/apps 之外（对齐 cloudillo"shell 内置 7 应用"的地位） |
 | 4 | 进程内插件日志注入面 = **RoomContext.Logger()** | 契约已存在（plugin.go:25），容器侧换实现即可，插件零改动、零新 API |

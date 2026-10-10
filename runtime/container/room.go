@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"sync/atomic"
 	"time"
 
@@ -40,8 +41,9 @@ type room struct {
 	quit     chan struct{}
 	done     chan struct{}
 	closed   atomic.Bool
-	members  map[string]types.Subscriber
-	memberN  atomic.Int64 // 成员数（join/leave 在 mailbox 内维护——读安全）
+	members    map[string]types.Subscriber
+	memberN    atomic.Int64  // 成员数（join/leave 在 mailbox 内维护——读安全）
+	identities atomic.Value // []string 排序后的成员身份快照（join/leave 维护，T3 审计/展示口径）
 	plugins  map[string]types.Plugin
 	features map[string]types.Feature
 	log      *slog.Logger
@@ -79,6 +81,30 @@ func newRoom(id, typeName string, mailboxSize int, log *slog.Logger) *room {
 // ctx 返回递给 Plugin/Feature 的能力句柄。
 // MemberCount 当前成员数（原子计数，跨 goroutine 读安全）。
 func (r *room) MemberCount() int64 { return r.memberN.Load() }
+
+// refreshIdentities 在 mailbox goroutine 内重建身份快照（join/leave 调用）。
+// 身份来自成员的 Identity()（T3：WSMember 携带会话/token 身份；cN 是连接流水号，
+// identity 才是审计/定向/展示口径）。
+func (r *room) refreshIdentities() {
+	out := make([]string, 0, len(r.members))
+	for _, sub := range r.members {
+		if im, ok := sub.(interface{ Identity() string }); ok {
+			if id := im.Identity(); id != "" {
+				out = append(out, id)
+			}
+		}
+	}
+	sort.Strings(out)
+	r.identities.Store(out)
+}
+
+// MemberIdentities 当前成员真实身份快照（原子读，跨 goroutine 安全）。
+func (r *room) MemberIdentities() []string {
+	if v, ok := r.identities.Load().([]string); ok {
+		return v
+	}
+	return nil
+}
 
 func (r *room) ctx() types.RoomContext { return roomCtx{r: r} }
 
@@ -172,12 +198,14 @@ func (r *room) handle(m message) {
 	case msgJoin:
 		r.members[m.sub.ID()] = m.sub
 		r.memberN.Store(int64(len(r.members)))
+		r.refreshIdentities()
 		r.cancelIdleTimer()
 		r.log.Info("member joined", "member", m.sub.ID(), "total", len(r.members))
 	case msgLeave:
 		if sub, ok := r.members[m.from]; ok {
 			delete(r.members, m.from)
 			r.memberN.Store(int64(len(r.members)))
+			r.refreshIdentities()
 			_ = sub.Close()
 			r.log.Info("member left", "member", m.from, "total", len(r.members))
 			if len(r.members) == 0 {

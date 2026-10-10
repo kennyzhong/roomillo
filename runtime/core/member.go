@@ -27,6 +27,7 @@ import (
 // 阻塞 Room Actor。队满丢弃并计数（生产实现应打点告警）。
 type WSMember struct {
 	id        string
+	identity  string // 会话/token 身份（T3：cN 是连接流水号，identity 是审计/展示口径）
 	conn      *websocket.Conn
 	out       chan types.Envelope
 	done      chan struct{}
@@ -35,17 +36,26 @@ type WSMember struct {
 }
 
 func NewWSMember(id string, conn *websocket.Conn) *WSMember {
+	return NewWSMemberWithIdentity(id, conn, "")
+}
+
+// NewWSMemberWithIdentity 携带真实身份建成员（cookie 会话或 scoped token sub）。
+func NewWSMemberWithIdentity(id string, conn *websocket.Conn, identity string) *WSMember {
 	m := &WSMember{
-		id:   id,
-		conn: conn,
-		out:  make(chan types.Envelope, 64),
-		done: make(chan struct{}),
+		id:       id,
+		identity: identity,
+		conn:     conn,
+		out:      make(chan types.Envelope, 64),
+		done:     make(chan struct{}),
 	}
 	go m.writePump()
 	return m
 }
 
 func (m *WSMember) ID() string { return m.id }
+
+// Identity 真实身份（空 = 未认证/匿名——PoC 不出现）。
+func (m *WSMember) Identity() string { return m.identity }
 
 // Dropped 返回慢消费者丢弃计数（观测用）。
 func (m *WSMember) Dropped() uint64 { return m.dropped.Load() }

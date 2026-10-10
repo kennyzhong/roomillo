@@ -98,12 +98,33 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 
 	// 反代处理器（P8）：/apps 分流用；Stats 供管理页/插件视角读取。
 	// lookup 即时读 spi 注册表（动态安装免重启）；身份按 permissions.identity 分级。
+	upstreamSecretWritten := map[string]bool{} // 已落盘密钥的 upstream 类型（幂等护栏）
 	upstreamLookup := func(typeName string, req *http.Request) (proxy.Target, bool) {
 		for _, rec := range spi.All() {
 			if rec.Type == typeName && rec.Upstream != "" {
 				grade := "id"
 				if rec.Permissions != nil && rec.Permissions.Identity != "" {
 					grade = rec.Permissions.Identity
+				}
+				// T2（FILE-TOKEN-DESIGN §4）：per-plugin 验签密钥——首次遇到该
+				// upstream 类型时生成并落盘 installed/<type>/shared_secret，
+				// 上游启动读取自验；宿主全量 secret 永不出进程。
+				if opts.DynamicDir != "" {
+					if !upstreamSecretWritten[typeName] {
+						if b64, err := sessions.EnsurePluginSecret(typeName); err != nil {
+							log.Warn("upstream 密钥生成失败", "type", typeName, "err", err)
+						} else {
+							dir := filepath.Join(opts.DynamicDir, typeName)
+							if mkErr := os.MkdirAll(dir, 0o755); mkErr == nil {
+								if wErr := os.WriteFile(filepath.Join(dir, "shared_secret"), []byte(b64), 0o600); wErr != nil {
+									log.Warn("upstream 密钥落盘失败", "type", typeName, "err", wErr)
+								} else {
+									upstreamSecretWritten[typeName] = true
+									log.Info("upstream 验签密钥已分发", "type", typeName, "path", filepath.Join(dir, "shared_secret"))
+								}
+							}
+						}
+					}
 				}
 				identity, _ := sessions.FromRequest(req)
 				return proxy.Target{
@@ -114,7 +135,7 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 		}
 		return proxy.Target{}, false
 	}
-	proxyH := proxy.New(upstreamLookup, bus, log)
+	proxyH := proxy.New(upstreamLookup, bus, log, sessions)
 
 	// 动态插件（P3）：installed/ 扫描即注册表；管理写操作受 EnableDynamicInstall 门禁。
 	var installer *plugininstall.Manager
@@ -230,16 +251,43 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 
 	// WS 连接配置：server 模式空 wsBase（前端用 location.host + cookie）；
 	// desktop 模式下发回环地址 + 会话票据（gate 以 ?ticket= 校验）。
+	// T4（FILE-TOKEN-DESIGN）：?scope= 非空时改发 scoped JWT 票据（收窄 query
+	// 泄露面——泄露损失=单资源×单等级×短时效）；无 scope 仍发全会话票据
+	//（鸡生蛋：拿 scoped 票据前总得有一次全权传递，由 cookie 会话承担）。
 	mux.HandleFunc("/api/ws-config", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if opts.WSBase == "" {
 			_ = json.NewEncoder(w).Encode(map[string]string{"wsBase": ""})
 			return
 		}
-		token := sessions.TokenFromRequest(r)
-		if token == "" {
+		identity, ok := sessions.FromRequest(r)
+		if !ok {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
+		}
+		token := ""
+		if q := r.URL.Query().Get("scope"); q != "" {
+			sc, scopeOK := auth.ParseScope(q)
+			if !scopeOK {
+				plugininstall.HTTPError(w, http.StatusBadRequest, "scope 不在白名单")
+				return
+			}
+			ttl := 3600 * time.Second
+			if sc.Kind == auth.ScopeApp {
+				ttl = 300 * time.Second
+			}
+			t, err := sessions.MintToken(identity, q, ttl)
+			if err != nil {
+				plugininstall.HTTPError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			token = t
+		} else {
+			token = sessions.TokenFromRequest(r)
+			if token == "" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
 		}
 		// httpBase：desktop 下 WebView→assetserver 不支持流式响应（SSE 与 WS 同因，
 		// WS 已绕行直连回环）——Console 的 EventSource 也直连此地址 + ticket。
@@ -248,6 +296,34 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 			"ticket":   token,
 			"httpBase": strings.Replace(opts.WSBase, "ws://", "http://", 1),
 		})
+	})
+
+	// access-token（T4，对齐 cloudillo GET /auth/access-token 的会话分支——03 §10.4）：
+	// 会话持有者按需铸 scoped token，scope 白名单 fail-closed；min(请求, 实际) 在
+	// PoC 无 per-room ACL 时=会话存在即满（D5 protected ranges 落地后收口）。
+	// 只收不放：scoped token 本身不带会话语义，无升级路径可走。
+	mux.HandleFunc("GET /api/access-token", func(w http.ResponseWriter, r *http.Request) {
+		identity, ok := sessions.FromRequest(r)
+		if !ok {
+			plugininstall.HTTPError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		q := r.URL.Query().Get("scope")
+		sc, scopeOK := auth.ParseScope(q)
+		if !scopeOK {
+			plugininstall.HTTPError(w, http.StatusBadRequest, "scope 不在白名单（app:<type>:<grade> | room:<id>:<grade> | host:console）")
+			return
+		}
+		ttl := 3600 * time.Second
+		if sc.Kind == auth.ScopeApp {
+			ttl = 300 * time.Second
+		}
+		token, err := sessions.MintToken(identity, q, ttl)
+		if err != nil {
+			plugininstall.HTTPError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		plugininstall.HTTPData(w, map[string]string{"token": token, "scope": q})
 	})
 
 	// 契约 #1（shell boot）：节点身份发现
@@ -309,15 +385,29 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 		// 统一 WS 家族，消灭 SSE 分支）。凭证双路与 gate 同型：
 		//   server：同源 cookie；
 		//   desktop：?ticket=（WebView→assetserver 不支持 upgrade/流式，前端直连回环）。
-		// 协议：首帧客户端 {"op":"subscribe","level":..,"sources":[..],"lastEventId":N}
-		// → 服务端回放 ring（lastEventId 之后）再转实时；每条 {"op":"entry","e":{...}}；
-		// 15s keepalive {"op":"keep"}；慢消费被总线断开→关连接，客户端带 lastEventId 重连补齐。
-		if _, ok := sessions.FromRequest(r); !ok {
-			if _, ok := sessions.Validate(r.URL.Query().Get("ticket")); !ok {
-				w.WriteHeader(http.StatusUnauthorized)
-				return
-			}
+	// 协议：首帧客户端 {"op":"subscribe","level":..,"sources":[..],"lastEventId":N}
+	// → 服务端回放 ring（lastEventId 之后）再转实时；每条 {"op":"entry","e":{...}}；
+	// 15s keepalive {"op":"keep"}；慢消费被总线断开→关连接，客户端带 lastEventId 重连补齐。
+	// T4（FILE-TOKEN-DESIGN）：带 scope 的 token 必须是 host:console——fail-closed；
+	// cookie / 全会话票据照旧（scope 空 = 全权）。
+	identity, scope, ok := "", "", false
+	if id, ok2 := sessions.FromRequest(r); ok2 {
+		identity, ok = id, true
+	} else {
+		identity, scope, ok = sessions.QueryCredential(r)
+	}
+	if !ok {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if scope != "" {
+		if sc, parseOK := auth.ParseScope(scope); !parseOK || sc.Kind != auth.ScopeConsole {
+			log.Warn("console ws: token scope 不适用", "scope", scope)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
 		}
+	}
+	_ = identity // 身份暂不参与日志流过滤（Console 是宿主级视图）；留作审计接入点
 		conn, err := websocketAccept(w, r)
 		if err != nil {
 			log.Warn("console ws 升级失败", "err", err)

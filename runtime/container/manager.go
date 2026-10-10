@@ -149,8 +149,9 @@ func NewManager(ps *PluginServer, log *slog.Logger) *RoomManager {
 // RoomSummaries 返回某类型下存活房间的概要（管理页插件视角用）：
 // room id + 当前成员数。存活判据同 ActiveByType。
 type RoomSummary struct {
-	ID      string `json:"id"`
-	Members int64  `json:"members"`
+	ID      string   `json:"id"`
+	Members int64    `json:"members"`
+	Names   []string `json:"names,omitempty"` // 成员真实身份快照（T3：cN↔identity）
 }
 
 func (m *RoomManager) RoomSummaries(typeName string) []RoomSummary {
@@ -162,9 +163,14 @@ func (m *RoomManager) RoomSummaries(typeName string) []RoomSummary {
 			continue
 		}
 		if r, ok := m.rooms[id]; ok {
+			sum := RoomSummary{ID: id}
 			if rs, ok := r.(interface{ MemberCount() int64 }); ok {
-				out = append(out, RoomSummary{ID: id, Members: rs.MemberCount()})
+				sum.Members = rs.MemberCount()
 			}
+			if rs, ok := r.(interface{ MemberIdentities() []string }); ok {
+				sum.Names = rs.MemberIdentities()
+			}
+			out = append(out, sum)
 		}
 	}
 	sort.Slice(out, func(i, k int) bool { return out[i].ID < out[k].ID })

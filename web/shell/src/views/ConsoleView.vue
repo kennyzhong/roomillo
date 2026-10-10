@@ -25,10 +25,11 @@ const direct = ref({ base: '', ticket: '' })
 
 async function loadDirect() {
   try {
-    const r = await fetch('/api/ws-config')
+    const r = await fetch('/api/ws-config?scope=host:console')
     if (!r.ok) return
     const cfg = await r.json()
     if (cfg.httpBase && cfg.ticket) direct.value = { base: cfg.httpBase, ticket: cfg.ticket }
+    // ticket 已是 host:console scoped（T4）——query 泄露面收窄到日志流只读
   } catch {
     /* 拉不到就回退同源（server 形态本就走同源） */
   }

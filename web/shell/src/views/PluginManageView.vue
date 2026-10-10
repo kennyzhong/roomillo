@@ -275,7 +275,7 @@ function open(p) {
 
           <div class="sect">房间</div>
           <div v-for="rm in details[p.type]?.rooms ?? []" :key="rm.id" class="kv">
-            <span class="k">{{ rm.id }}</span><span class="v">{{ rm.members }} 人在线</span>
+            <span class="k">{{ rm.id }}</span><span class="v">{{ rm.members }} 人在线<template v-if="(rm.names ?? []).length"> · {{ rm.names.join('、') }}</template></span>
           </div>
           <div v-if="!(details[p.type]?.rooms ?? []).length" class="kv muted">无活跃房间</div>
 
@@ -313,7 +313,7 @@ function open(p) {
 
           <div class="sect">房间</div>
           <div v-for="rm in details[p.type]?.rooms ?? []" :key="rm.id" class="kv">
-            <span class="k">{{ rm.id }}</span><span class="v">{{ rm.members }} 人在线</span>
+            <span class="k">{{ rm.id }}</span><span class="v">{{ rm.members }} 人在线<template v-if="(rm.names ?? []).length"> · {{ rm.names.join('、') }}</template></span>
           </div>
           <div v-if="!(details[p.type]?.rooms ?? []).length" class="kv muted">无活跃房间</div>
 
