@@ -235,7 +235,13 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"wsBase": opts.WSBase, "ticket": token})
+		// httpBase：desktop 下 WebView→assetserver 不支持流式响应（SSE 与 WS 同因，
+		// WS 已绕行直连回环）——Console 的 EventSource 也直连此地址 + ticket。
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"wsBase":   opts.WSBase,
+			"ticket":   token,
+			"httpBase": strings.Replace(opts.WSBase, "ws://", "http://", 1),
+		})
 	})
 
 	// 契约 #1（shell boot）：节点身份发现
@@ -293,9 +299,18 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 	})
 
 	mux.HandleFunc("/api/console/stream", func(w http.ResponseWriter, r *http.Request) {
+		// desktop：EventSource 跨源直连回环（assetserver 不支持流式响应）——
+		// 凭据走 ?ticket=（与 gate WS 同型，cookie 在 wails.localhost 域带不过来）；
+		// ticket 即凭据（/api/ws-config 需登录才发），故 CORS 放开不引入风险。
+		// server 形态 WSBase 为空，同源 cookie 路径不变。
+		if opts.WSBase != "" {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+		}
 		if _, ok := sessions.FromRequest(r); !ok {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
+			if _, ok := sessions.Validate(r.URL.Query().Get("ticket")); !ok {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
 		}
 		flusher, ok := w.(http.Flusher)
 		if !ok {

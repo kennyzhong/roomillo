@@ -15,12 +15,27 @@ const listEl = ref(null)
 const MAX = 2000
 
 let es = null
+// desktop：WebView→assetserver 不支持流式响应（与 WS 同因）——ws-config 下发
+// httpBase+ticket 时 EventSource 直连回环（跨源，凭据走 ?ticket=，端点已放 CORS）。
+const direct = ref({ base: '', ticket: '' })
+
+async function loadDirect() {
+  try {
+    const r = await fetch('/api/ws-config')
+    if (!r.ok) return
+    const cfg = await r.json()
+    if (cfg.httpBase && cfg.ticket) direct.value = { base: cfg.httpBase, ticket: cfg.ticket }
+  } catch {
+    /* 拉不到就回退同源（server 形态本就走同源） */
+  }
+}
 
 function openStream() {
   if (es) es.close()
   status.value = 'connecting'
   const srcParam = source.value ? `&sources=${encodeURIComponent(source.value)}` : ''
-  es = new EventSource(`/api/console/stream?level=${encodeURIComponent(level.value)}${srcParam}`)
+  const auth = direct.value.ticket ? `&ticket=${encodeURIComponent(direct.value.ticket)}` : ''
+  es = new EventSource(`${direct.value.base}/api/console/stream?level=${encodeURIComponent(level.value)}${srcParam}${auth}`)
   es.onopen = () => (status.value = 'live')
   es.onerror = () => (status.value = 'reconnecting')
   es.onmessage = (ev) => {
@@ -68,7 +83,8 @@ function onScroll() {
   follow.value = el.scrollHeight - el.scrollTop - el.clientHeight < 40
 }
 
-onMounted(() => {
+onMounted(async () => {
+  await loadDirect() // 先拿 desktop 直连参数，再建流
   loadSources()
   openStream()
 })
