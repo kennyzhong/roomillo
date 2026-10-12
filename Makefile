@@ -3,6 +3,7 @@
 
 SHELL := /bin/sh
 GO      ?= go
+PYTHON  ?= python
 BIN_DIR := bin
 
 .PHONY: default install frontend gen probe server desktop plugins build work dev-server run test smoke kill clean help
@@ -13,6 +14,8 @@ help:
 	@echo "make install      npm install（web/shell + plugins/*/frontend 自动收编）"
 	@echo "make frontend     前端构建 → web/shell/dist + webassets 暂存"
 	@echo "make gen          生成 internal/registry/gen_plugins.go（plugins.lock / PLUGINS=a,b）"
+	@echo "make gen-all      全量装配版 gen（内置精简 lock 之上的开发全量）"
+	@echo "make packages     打 6 个动态插件包 → origin/（拷包即装，D23）"
 	@echo "make probe        执行真实注册表 → build/recipes.json（Type 冲突在此暴露）"
 	@echo "make server       bin/roomillo-server.exe（单执行文件）"
 	@echo "make desktop      bin/roomillo-desktop.exe（单执行文件，插件 exe 内嵌）"
@@ -36,6 +39,19 @@ frontend:
 
 gen:
 	$(GO) run ./cmd/genregistry $(if $(PLUGINS),-plugins $(PLUGINS),)
+
+# 开发期全量装配（内置精简 lock 之上）：单行定义——续行产生的 TAB 会把
+# -plugins 的值在 shell 里拆散（实测只有第一段生效）。
+DEV_PLUGINS = roomillo/plugins/ui-template/backend,roomillo/plugin/exampleinnerdb/innerdb,roomillo/plugin/exampleinnerdb/timer,roomillo/plugin/examplecrud/crud,roomillo/plugin/gdeditor,roomillo/plugin/slghexmap,roomillo/plugin/slgperfcatch,roomillo/plugin/sheets/plugin,roomillo/plugin/diwansheets/backend/plugin
+
+gen-all:
+	$(GO) run ./cmd/genregistry -plugins $(DEV_PLUGINS)
+
+# packages（D23 配套）：6 个转动态的 subprocess 插件打包 → origin/<type>.zip
+# （实现体 build/packages.py：exe 编译不依赖 lock；manifest 照 legacy_app 范式；
+#   www 取 webassets/dist/apps/<type> 现成产物。起服后 drop 监视自动收编。）
+packages:
+	$(PYTHON) build/packages.py
 
 probe:
 	mkdir -p build
@@ -76,7 +92,10 @@ test:
 		echo "== test $$m"; (cd $$m && $(GO) test ./...) || exit 1; \
 	done
 
-smoke: server
+smoke: gen-all
+	-@taskkill //F //IM roomillo-server.exe 2>/dev/null || true
+	@for exe in $$(grep -E '^[^#]*exe=' plugins.lock | awk '{print $$2}' | sed 's/exe=//'); do 		name=$$(basename $$exe | sed 's/-plugin$$//'); 		taskkill //F //IM $$name.exe 2>/dev/null || true; 	done
+	$(GO) build -o $(BIN_DIR)/roomillo-server.exe ./cmd/server
 	./$(BIN_DIR)/roomillo-server.exe &
 	sleep 3
 	$(GO) test -run "Smoke" -v ./e2e

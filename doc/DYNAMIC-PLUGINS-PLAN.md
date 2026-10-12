@@ -67,7 +67,7 @@
 | D5 | exe 解析：`Recipe.ExePath` 字段（动态必填；空 = `exeDir/<PluginName>.exe` 现状不变） | 最小改动，provider 逻辑零分叉 | goplugin.go:59 |
 | D6 | **注册表运行时化**：`spi.RegisterDynamic(Recipe) error`（冲突返回 error 而非 panic——安装期用户可见）+ `spi.Unregister(type)`；bootstrap 的 providerRouter/Subprocess 快照改即时查；container/gate join 路径确认即时读 `spi.All()` | panic 只该在构建期（registry-probe）；运行时冲突要变成"安装失败"的友好错误。即时查询后**安装无需重启宿主** | spi.go:62 panic 语义；bootstrap.go:164 快照 |
 | D7 | 前端资产 = **overlay FS**：`/apps/<type>/` 先查 `installed/<type>/www/`，再查 embed；入口 HTML no-cache 沿用 | bootstrap 收 fs.FS 参数、不感知 embed（bootstrap.go:43），overlay 是纯 FS 组合，引擎零改动 | appsHandler 伺服逻辑不动 |
-| D8 | **管理面默认 desktop-only**：`Options.EnableDynamicInstall`；server 形态默认关（显式开启才挂路由） | "上传可执行文件"在多用户服务器上 = 任何会话用户可执行任意代码（RCE 面）；PC 单用户回环场景风险自担，与用户装任意 exe 同级 | nginx 铁律同源思维：一切数据面穿鉴权链；此处鉴权挡不住"恶意负载本身" |
+| D8 | **管理面默认 desktop-only**：`Options.EnableDynamicInstall`；server 形态默认关（显式开启才挂路由）。**2026-10-10 修订（用户定调"默认是动态的，可以关闭动态"）：server 默认翻转为开**——`-dynamic` 旗标默认 true，`-dynamic=false` 关闭（管理面整个不注册）；RCE 面收敛转由会话鉴权 + 管理面门槛（§14 admin 组）承接 | 原判断：多用户服务器上"上传可执行文件"= RCE 面。修订考量：单机/自用部署动态是主形态，默认关造成的"起服忘带旗标=插件消失"困惑实测反复发生；真多人 server 部署时以 `-dynamic=false` 收面 + admin 组门槛（评审拾遗 §14）补防 | nginx 铁律同源思维：一切数据面穿鉴权链；此处鉴权挡不住"恶意负载本身" |
 | D9 | 目录分区：bundled（pluginbundle 释放区，随宿主更新覆盖）与 installed（用户安装区，跨宿主更新保留）**物理分开** | 宿主升级重释放 bundled exe 会覆盖/混淆用户文件 | bundle.go Extract 同名同尺寸跳过逻辑 |
 | D10 | 签名后置（P6 可选），manifest v1 预留 `signature` 字段但不校验 | 见 §3 签名行 | |
 | D11 | **前端与后端正交**（2026-10-08 用户定调"至少支持纯前端"）：manifest 增 `backend` 字段（`none` / 内置引擎名 / `subprocess`），www 与 backend 互相独立——纯前端包（npm run build 交付物）、headless 包、全栈包三种都合法 | 大量交付物就是静态 SPA；正交化后"三档使用模式"变成安装向导里的一个单选 | 三档模式讨论（example_innerdb README） |
@@ -82,6 +82,7 @@
 | D20 | **身份源可插拔（落点在 auth 装配点，不做 Room 插件）；LDAP 仅做客户端**——`Verify(user, cred)` 对目录 bind 验证即完成登录授权，**不同步目录、不建用户库、不做组映射**（显示名/组后置按需）；server 形态（多人容器）登录必须过 LDAP，PC 形态默认自输入用户名（现状）、可配置改用 LDAP；登录端点扩展密码字段；反代身份注入按 permissions.identity 分级（id / profile） | 用户 2026-10-09 收窄定调"我们只是 LDAP 的客户端"；**登录先于任何 Room**，LDAP 放 Room 插件体系在生命周期上不成立——auth 装配点可替换 provider（对外叙述仍是"身份源插件"） | runtime/auth SessionStore 接口既有缝 |
 | D21 | **proxy 观测分层**：ERROR/不可达 → Console 总线常驻（进 ring）；**全量访问日志默认关**，管理页"上游访问日志"开关（本机偏好）打开后经 SSE 活跃订阅直推（不进 ring，防刷爆）；管理页 upstream 行加健康视图（计数器/最近错误） | 用户定调"代理信息设置里开 debug 或单独选项、输出到 Console、要有管理查看页"；访问日志是高频流，ring 只留错误才能保诊断价值 | PLUGIN-CONSOLE-DESIGN §4.4 ring 策略 |
 | D22 | **存量应用两 main 布局为受支持标准形态**：核心 internal/ 零 sdk 依赖 + 壳（cmd/plugin + adapter）sdk-coupled——"插件是个壳"指 cmd/plugin 层；F3/F2/F4 三路径按改造量选型；壳内不共享状态（核心内部并发是黑盒） | 用户 2026-10-09 git 管理发现"插件不能独立于插件系统开发"；容器只是承载方式之一，存量 go backend + vue/react 必须能低代价融入；壳依赖 sdk 不可避免（它就是协议适配层） | §13；PORTING-NOTES 三分类策略 |
+| D23 | **拷包即装（drop 目录监视）+ 内置精简可配置**（2026-10-12 用户定调）：①压缩包（zip/tar/tar.gz/tgz/rar）拷入 `origin/`（exe 同级固定目录）或 exe 同级，轮询 5s 自动装进 installed/；**不可重复安装**（同 Type 已装/已注册 → 跳过归档，ErrExists 哨兵归一 spi 冲突）；成功/已装归档 `origin/installed/`、失败 `origin/failed/`（原因进 Console）。②**内置集精简为系统级**（plugins.lock 默认态 = ui-template + innerdb/timer 内置引擎——F1+引擎插件绑定的 Feature 引擎必须随宿主）；6 个 subprocess 插件转动态（`make packages` 打包 origin/）；**内置集的配置 = plugins.lock**（改 lock + make gen + 重编），开发全量 = `make gen-all`/`PLUGINS=`。③Scan 语义修正：动态目录与已注册插件同 Type = 配置重叠 → **跳过不隔离**（隔离是坏包语义） | 普通用户不应会走管理页上传流；"起服忘带旗标/目录不对=插件消失"类困惑的彻底解；gen-all 的 DEV_PLUGINS 续行 TAB 会把 -plugins 值在 shell 拆散（单行定义） | D8 修订（默认开）；§7 精简 lock；Makefile packages/gen-all | 用户定稿 |
 
 ## 5. 插件包格式 v1
 

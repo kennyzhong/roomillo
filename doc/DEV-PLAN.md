@@ -221,6 +221,28 @@ demo 任务 running→progress→cancel→done 全链路 curl+浏览器验证；
   per-dir 模块架构**（误删过一次）——runtime 包的测试/构建须在 runtime/ 内 GOWORK=off 跑
   （go.work use 不含 runtime）；jwt 依赖进 runtime/go.mod 而非 app/go.mod。
 
+**2026-10-10 深夜增补 2（D8 翻转）**：server 形态动态安装**默认开**（`-dynamic` 旗标默认 true，
+`-dynamic=false` 显式关闭=管理面整个不注册）——用户定调"默认是动态的，可以关闭动态"，翻转原
+D8 的 server 默认关；RCE 面转由会话鉴权 + 待落地的 admin 组门槛（§14）承接。三态实测：无旗标
+装配 2 动态 / 关闭态 /api/plugins 404 兜底 / 恢复默认正常。§14 的 server 管理面 admin 组门槛
+优先级随之提升（多人 server 部署前置）。
+
+**2026-10-12 增补（D23 拷包即装 + 内置精简，e2e 全绿；代码未提交等发话）**：
+- **DropWatcher**（runtime/plugininstall/drop.go）：origin/（exe 同级 bin/origin）+ exe 同级
+  散包，5s 轮询 + 稳定性双采样；**多格式解包** unpack（InstallArchive 通用管线：zip/tar/
+  tar.gz/tgz/rar——rar 用 nwaples/rardecode/v2 入 runtime 子模块）；处置=成功/已装归档
+  origin/installed/、失败 origin/failed/，事件进 Console（source=origin/<包名>）。
+- **ErrExists 哨兵归一**：checkTypeConflict 两处 + os.Stat 分支 + spi.RegisterDynamic 的
+  "冲突注册者"错误全部归一；Scan 对 ErrExists 改 INFO 跳过不隔离（重叠≠坏包——gen-all
+  编译集成与已装动态目录同 Type 的实测踩坑，曾把 6 包全隔离）。
+- **内置精简**：plugins.lock 默认态 = ui-template + innerdb/timer（系统级：UI 契约 + 内置
+  引擎）；6 subprocess 插件转动态（build/packages.py：exe 编译 + manifest 生成 + www 收
+  webassets + zip → bin/origin/）；Makefile 增 packages/gen-all（DEV_PLUGINS 单行——续行
+  TAB 会拆散 -plugins 参数）；smoke 前置 kill（曾因旧实例占用 8090，gen-all server Fatal
+  前 Scan 与 dev server 并发写 installed/）。
+- **形态矩阵实测**：精简默认 3 内置+8 动态=11 入口；gen-all 9 内置+重叠目录跳过；重复拷包
+  跳过归档；tar.gz 正向解包验证；`-dynamic=false` 关闭=管理面不注册。
+
 ## 8. 持续后置项（不排期）
 
 P6 签名/headless；真第三方 sandbox+scoped token（未决项 #1）；per-user 全局通知总线

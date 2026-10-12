@@ -9,9 +9,12 @@
 package plugininstall
 
 import (
+	"archive/tar"
 	"archive/zip"
+	"compress/gzip"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -24,6 +27,8 @@ import (
 	"strings"
 	"unicode/utf8"
 	"time"
+
+	"github.com/nwaples/rardecode/v2"
 
 	"roomillo/sdk/dynamic"
 	"roomillo/sdk/manifest"
@@ -118,6 +123,12 @@ func (m *Manager) Scan() {
 			continue
 		}
 		if err := m.register(mf, dir); err != nil {
+			if errors.Is(err, ErrExists) {
+				// 目录与已注册插件同 Type（典型：同一插件既编译集成又动态装过）
+				// ——配置重叠，跳过即可；隔离是坏包语义，不是重叠语义（D23 实测踩坑）
+				m.log.Info("plugininstall: 动态目录与已注册插件同 Type——跳过不隔离", "dir", dir)
+				continue
+			}
 			m.quarantine(dir, fmt.Sprintf("注册失败: %v", err))
 			continue
 		}
@@ -134,7 +145,17 @@ func (m *Manager) quarantine(dir, reason string) {
 
 // InstallZip 处理上传 zip：staging 解压 → 探测/生成 manifest → 校验 → 原子落位 →
 // RegisterDynamic。meta 非 nil 时按无 manifest 包处理（D13）。
+// ErrExists 目标 type 已安装（drop 目录监视据此跳过，不视为失败）。
+var ErrExists = errors.New("already installed")
+
+// InstallZip 管理页上传入口（历史签名，仅 zip）——通用管线见 InstallArchive。
 func (m *Manager) InstallZip(r io.Reader, meta *FormMeta) (*manifest.Manifest, error) {
+	return m.InstallArchive(r, "upload.zip", meta)
+}
+
+// InstallArchive 通用压缩包安装（D23：zip/tar/tar.gz/tgz/rar——上传与 drop
+// 目录监视共用同一管线：解包 → manifest → 校验 → 注册）。
+func (m *Manager) InstallArchive(r io.Reader, name string, meta *FormMeta) (*manifest.Manifest, error) {
 	if err := os.MkdirAll(m.staging, 0o755); err != nil {
 		return nil, err
 	}
@@ -144,7 +165,7 @@ func (m *Manager) InstallZip(r io.Reader, meta *FormMeta) (*manifest.Manifest, e
 	}
 	defer os.RemoveAll(stage)
 
-	if err := m.unzip(r, stage); err != nil {
+	if err := m.unpack(r, stage, name); err != nil {
 		return nil, err
 	}
 
@@ -180,7 +201,7 @@ func (m *Manager) InstallZip(r io.Reader, meta *FormMeta) (*manifest.Manifest, e
 	// 原子落位：staging → installed/<type>
 	target := filepath.Join(m.dir, mf.Type)
 	if _, err := os.Stat(target); err == nil {
-		return nil, fmt.Errorf("插件 %q 已安装（更新请走更新接口）", mf.Type)
+		return nil, fmt.Errorf("%w: 插件 %q 已安装（更新请走更新接口）", ErrExists, mf.Type)
 	}
 	if err := os.MkdirAll(m.dir, 0o755); err != nil {
 		return nil, err
@@ -416,7 +437,13 @@ func (m *Manager) installedTypes() map[string]string {
 
 // register 由 manifest + 目录构建 Recipe 并注册（D2 通用外挂件三形态 + D18）。
 func (m *Manager) register(mf *manifest.Manifest, dir string) error {
-	return spi.RegisterDynamic(m.recipe(mf, dir))
+	err := spi.RegisterDynamic(m.recipe(mf, dir))
+	if err != nil && strings.Contains(err.Error(), "冲突注册者") {
+		// spi 层的 Type 冲突归一为 ErrExists（Scan 据此跳过不隔离——配置重叠
+		// 不是坏包；典型：同一插件既编译集成又动态装过，D23 实测踩坑）
+		return fmt.Errorf("%w: %v", ErrExists, err)
+	}
+	return err
 }
 
 func (m *Manager) recipe(mf *manifest.Manifest, dir string) spi.Recipe {
@@ -501,11 +528,11 @@ func (m *Manager) validate(mf *manifest.Manifest, dir string) error {
 func (m *Manager) checkTypeConflict(typeName string) error {
 	for _, r := range spi.All() {
 		if r.Type == typeName {
-			return fmt.Errorf("类型 %q 已被 %q 占用", typeName, r.DisplayName)
+			return fmt.Errorf("%w: 类型 %q 已被 %q 占用", ErrExists, typeName, r.DisplayName)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(m.dir, typeName)); err == nil {
-		return fmt.Errorf("目录 %q 已存在（疑似残留），先清理再装", typeName)
+		return fmt.Errorf("%w: 目录 %q 已存在（疑似残留），先清理再装", ErrExists, typeName)
 	}
 	return nil
 }
@@ -582,6 +609,129 @@ func writeManifest(dir string, mf *manifest.Manifest) error {
 }
 
 // unzip 安全解压：zip-slip 拒绝 + 总量上限。
+// unpack 按压缩包名分派解包（zip/tar/tar.gz/tgz/rar）；未知格式报错。
+func (m *Manager) unpack(r io.Reader, dest, name string) error {
+	lower := strings.ToLower(name)
+	switch {
+	case strings.HasSuffix(lower, ".zip"):
+		return m.unzip(r, dest)
+	case strings.HasSuffix(lower, ".tar"), strings.HasSuffix(lower, ".tar.gz"), strings.HasSuffix(lower, ".tgz"):
+		return m.untar(r, dest, lower)
+	case strings.HasSuffix(lower, ".rar"):
+		return m.unrar(r, dest)
+	default:
+		return fmt.Errorf("不支持的压缩包格式: %s（支持 zip/tar/tar.gz/tgz/rar）", name)
+	}
+}
+
+func (m *Manager) untar(r io.Reader, dest, lower string) error {
+	tmp, err := os.CreateTemp("", "up-*.tar")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+
+	var src io.Reader = r
+	if strings.HasSuffix(lower, ".gz") || strings.HasSuffix(lower, ".tgz") {
+		zr, err := gzip.NewReader(r)
+		if err != nil {
+			return fmt.Errorf("不是合法 gzip: %w", err)
+		}
+		defer zr.Close()
+		src = zr
+	}
+	n, err := io.Copy(tmp, src)
+	if err != nil {
+		return err
+	}
+	if m.maxBytes > 0 && n > m.maxBytes {
+		return fmt.Errorf("上传超过上限 %d 字节", n)
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	tr := tar.NewReader(tmp)
+	var total int64
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("不是合法 tar: %w", err)
+		}
+		name := filepath.FromSlash(hdr.Name)
+		if strings.Contains(name, "..") || filepath.IsAbs(name) {
+			return fmt.Errorf("tar 条目路径不安全: %s", hdr.Name)
+		}
+		total += hdr.Size
+		if m.maxBytes > 0 && total > m.maxBytes {
+			return fmt.Errorf("解压总量超过上限")
+		}
+		target := filepath.Join(dest, name)
+		if hdr.Typeflag == tar.TypeDir {
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		out, err := os.Create(target)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(out, tr)
+		out.Close()
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func (m *Manager) unrar(r io.Reader, dest string) error {
+	rr, err := rardecode.NewReader(r)
+	if err != nil {
+		return fmt.Errorf("不是合法 rar: %w", err)
+	}
+	var total int64
+	for {
+		hdr, err := rr.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("rar 读取失败: %w", err)
+		}
+		if hdr.IsDir {
+			continue
+		}
+		name := filepath.FromSlash(hdr.Name)
+		if strings.Contains(name, "..") || filepath.IsAbs(name) {
+			return fmt.Errorf("rar 条目路径不安全: %s", hdr.Name)
+		}
+		total += hdr.UnPackedSize
+		if m.maxBytes > 0 && total > m.maxBytes {
+			return fmt.Errorf("解压总量超过上限")
+		}
+		target := filepath.Join(dest, name)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		out, err := os.Create(target)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(out, rr)
+		out.Close()
+		if err != nil {
+			return err
+		}
+	}
+}
+
 func (m *Manager) unzip(r io.Reader, dest string) error {
 	tmp, err := os.CreateTemp("", "up-*.zip")
 	if err != nil {

@@ -158,6 +158,15 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 			cs.Rooms.ActiveByType,
 		)
 		installer.Scan() // 启动扫描（D4：合格注册、不合格隔离）
+
+		// D23 拷包即装（2026-10-10 用户定调）：origin/（exe 同级固定目录）+
+		// exe 同级散落的压缩包（zip/tar/tar.gz/rar）→ 自动装进 installed/。
+		// 成功/已存在归档 origin/installed/，失败 origin/failed/；事件进 Console。
+		origin := filepath.Join(filepath.Dir(opts.ExeDir), "origin")
+		_ = os.MkdirAll(origin, 0o755)
+		stopDrop := make(chan struct{})
+		go plugininstall.StartDropWatcher(installer, origin, []string{origin, filepath.Dir(opts.ExeDir)},
+			func(level, source, msg string) { bus.Publish(level, source, msg) }, stopDrop)
 	}
 
 	mux := http.NewServeMux()

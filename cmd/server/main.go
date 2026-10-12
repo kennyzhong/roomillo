@@ -20,7 +20,7 @@ func main() {
 	log := slog.Default()
 	addr := flag.String("addr", ":8090", "监听地址")
 	webDir := flag.String("web", "", "开发模式：用外部目录替代内嵌 shell（前端热更调试）")
-	dynamic_ := flag.Bool("dynamic", false, "启用动态插件安装/卸载（server 形态默认关，D8）")
+	dynamic_ := flag.Bool("dynamic", true, "启用动态插件安装/卸载（默认开；-dynamic=false 关闭。2026-10-10 用户定调：动态才是默认形态，翻转原 D8 的 server 默认关）")
 	jobsWorkers := flag.Int("jobs", 2, "宿主任务执行器并发数（0 = 不启用任务面）")
 	identitySrc := flag.String("identity", "local", "身份验证源：local（免密，PC 默认）| ldap（D20）")
 	ldapURL := flag.String("ldap-url", "", "LDAP 目录地址（ldap:// ldaps://）")
