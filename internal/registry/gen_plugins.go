@@ -3,9 +3,15 @@
 package registry
 
 import (
-	_ "roomillo/plugin/diwansheets/feature"
+	_ "roomillo/plugin/admintemplate/admin"
+	_ "roomillo/plugin/diwansheets/backend/plugin"
 	_ "roomillo/plugin/examplecrud/crud"
 	_ "roomillo/plugin/exampleinnerdb/innerdb"
 	_ "roomillo/plugin/exampleinnerdb/timer"
+	_ "roomillo/plugin/forma"
+	_ "roomillo/plugin/gdeditor"
+	_ "roomillo/plugin/sheets/plugin"
+	_ "roomillo/plugin/slghexmap"
+	_ "roomillo/plugin/slgperfcatch"
 	_ "roomillo/plugins/ui-template/backend"
 )

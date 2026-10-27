@@ -1,8 +1,27 @@
-# plugins.lock — 发行插件清单（主干评审后提交；genregistry 与构建脚本的数据源）
+# plugins.lock — 内置插件清单（**内置集的配置文件**：改此文件 + make gen + 重编 =
+# 编译集成集变更；其余插件一律走动态安装——origin/ 拷包即装（D23）或管理页上传）。
 # 格式：<注册包 import 路径> [exe=<cmd 目录>]；exe 插件以 cmd 目录名去 -plugin 后缀命名
+#
+# ⚠ 默认态 = 系统级最小集（2026-10-12 用户定调"保留系统安装（ui-template/必要不可拆分），
+#   其他都动态"）：ui-template（UI 契约模板）+ innerdb/timer（内置引擎——data_app 等
+#   F1+引擎插件绑定的 Feature 引擎，必须随宿主在）。6 个 subprocess 插件已转动态，
+#   安装包用 `make packages` 产出（build/packages/*.zip → 拷入 origin/ 自动装）。
+#   开发期全量装配：make gen-all（等价原全量 lock），或 make dev-server PLUGINS=...。
 roomillo/plugins/ui-template/backend
-# 开发期装配示例（需先 make work 收编对应 module；入口随装配出现/消失——见 PLUGIN-GUIDE.md）：
-# roomillo/examples/sheets/feature exe=examples/sheets/cmd/sheets-plugin
-# roomillo/plugin/diwansheets/feature exe=../roomillo.plugin.diwansheets/cmd/diwansheets-plugin
-# roomillo/plugin/exampleinnerdb/innerdb（内置数据库样例：Firebase 风格路径 JSON 树，进程内插件，无需 exe）
-# roomillo/plugin/exampleinnerdb/timer（定时器样例：RoomContext.After + 周期广播，进程内插件，无需 exe）
+roomillo/plugin/exampleinnerdb/innerdb
+roomillo/plugin/exampleinnerdb/timer
+
+roomillo/plugin/examplecrud/crud exe=../roomillo.plugin.example_crud/backend/cmd/example_crud-plugin
+roomillo/plugin/admintemplate/admin exe=../roomillo.plugin.admin_template/backend/cmd/admin-plugin
+roomillo/plugin/gdeditor exe=../roomillo.plugin.gd_editor/backend/internal/cmd/gd_editor-plugin
+roomillo/plugin/slghexmap exe=../roomillo.plugin.slg_hex_map/backend/internal/cmd/slg_hex_map-plugin
+roomillo/plugin/slgperfcatch exe=../roomillo.plugin.slg_perf_catch/backend/cmd/slg_perf_catch-plugin
+roomillo/plugin/sheets/plugin exe=../roomillo.plugin.sheets/backend/cmd/sheets-plugin
+roomillo/plugin/diwansheets/backend/plugin exe=../roomillo.plugin.diwansheets/backend/cmd/diwansheets-plugin
+roomillo/plugin/forma exe=../roomillo.plugin.forma/backend/internal/cmd/forma-plugin
+
+# 动态插件（不走本清单——installed/ 扫描 + origin/ 拷包自动装配）：
+#   installed/data_app   （F1+引擎：backend=innerdb）
+#   installed/legacy_app （F2 子进程：legacyapp 样例适配壳）
+#   origin/*.zip 自动装   （make packages 产出：example_crud/gd_editor/sheets/
+#                          diwansheets/slg_hex_map/slg_perf_catch 六包）
