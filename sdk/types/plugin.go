@@ -33,6 +33,15 @@ type RoomContext interface {
 	// After 定时回调转投 mailbox——awareness 清理、快照 flush 等
 	// 后台任务的唯一合法姿势，禁止插件自己起 goroutine。
 	After(d time.Duration, fn func())
+	// IdentityOf 成员的真实身份（D5）：连接建立时由 gate 注入（会话 cookie /
+	// scoped token / ticket 验证结果），插件拿到的永远是服务端验证过的身份，
+	// 不是 payload 里客户端声明的 `by`。空串 = 未知/匿名（fail-closed 侧视同
+	// 无权限）。memberID 即 Submit/Handle 的 from（conn ID）。
+	IdentityOf(memberID string) string
+	// Owner Room 属主（D5）：首个以非空身份进入的成员，此后粘滞。
+	// Room 模型没有文件 ACL，属主 = 创建者的务实代理（diwan fileacl owner 的
+	// 等位物）；admin 旁路待 §14 admin 组门槛落地后接入。
+	Owner() string
 }
 
 // Feature 是可复用业务组件：把一种消息编排成对 Plugin 的调用。

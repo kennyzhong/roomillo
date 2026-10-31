@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"path"
@@ -763,6 +764,37 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 		appRoots = append(appRoots, os.DirFS(opts.DynamicDir))
 	}
 	appRoots = append(appRoots, appsSub(static))
+
+	// 【移植适配】legacy 瓦片直读:slg_hex_map 的瓦片由原 slg_map 服务器(:8080)在
+	// 移动时动态生成写盘(feeder→tilegen→SaveTileToDisk,路径硬编码在其源码;
+	// 宿主与 8080 同机,直接读同一磁盘目录——不需要 8080 出路由)。
+	// TODO(S2): tilegen 移入 slg_hex_map 插件后端后,改由插件伺服并删除本路由;
+	// 届时目录进插件配置,并按 mapId 增加隔离维度(设计已定:数据按 mapId 隔离)。
+	legacyTilesDir := os.Getenv("SLG_TILES_DIR")
+	if legacyTilesDir == "" {
+		legacyTilesDir = "E:/Proj/slg_map/frontend/public/tiles"
+	}
+	// 【移植适配】legacy 数据面反代(HTTP+WS 统一):slg_hex_map 前端的数据 WS 与
+	// 动态瓦片仍在原 slg_map 服务器(:8080)——VIEWPORT_SYNC→feeder→瓦片生成、
+	// SPRITE_CHUNK_UPDATE 二进制帧、march 等均由它承载。strip /legacy 前缀;
+	// WS 升级由 httputil 反代透传(Go 1.12+ 支持)。TODO(S2): 数据面移入插件后删除。
+	legacyProxy := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: "localhost:8080"})
+	legacyDirector := legacyProxy.Director
+	legacyProxy.Director = func(req *http.Request) {
+		legacyDirector(req)
+		req.URL.Path = strings.TrimPrefix(req.URL.Path, "/legacy")
+		req.Host = "localhost:8080"
+	}
+	mux.HandleFunc("/legacy/", legacyProxy.ServeHTTP)
+
+	mux.HandleFunc("/legacy-tiles/", func(w http.ResponseWriter, r *http.Request) {
+		rel := strings.TrimPrefix(r.URL.Path, "/legacy-tiles/")
+		rel = strings.ReplaceAll(rel, "..", "")
+		w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		http.ServeFile(w, r, filepath.Join(legacyTilesDir, filepath.FromSlash(rel)))
+	})
+
 	mux.HandleFunc("/apps/", func(w http.ResponseWriter, r *http.Request) {
 		if proxyH.Handle(w, r) {
 			return

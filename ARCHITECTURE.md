@@ -152,7 +152,13 @@ Subprocess 插件在 Recipe 中声明：`Subprocess: true` + `Handshake` + `NewR
   （router 把写结果并入自身串行循环）——宿主零感知。
 - 大小上限：默认 8MiB 量级（参考 diwan updatelog 帧上限），per-type 可调——首次落地（D1）时定稿。
 
-首次落地 = diwan spreadsheet 改造（diwan-reference/08 §3.10），落地后回填本节细节。
+**首次落地（2026-10-24，gd_editor）实施回填**：原定 diwan 首落地未成行，实际首落地 = gd_editor 配表校验插件。
+
+- **proto 归插件仓**：`roomillo.plugin.gd_editor/proto/gdeditor.proto`（type 表写在文件头 = 唯一注册处）。
+- **代码生成**：`scripts/gen-proto.sh` 一条命令双端——Go `protoc-gen-go`（PATH）+ TS `@bufbuild/protoc-gen-es v2`（npx/node_modules/.bin；**Windows 坑：必须指向 `protoc-gen-es.cmd`，直指裸文件报 "not a valid Win32 application"**；protoc 不自建输出根目录，先 mkdir）。§4.5 留的"protobuf-es vs ts-proto"就此定：**protoc-gen-es**。
+- **两侧样板**（后续插件照抄）：后端 `internal/api/router.go`（剥 2 字节 type → switch → 错误统一 `0x0000 ApiError`，err_code→HTTP 状态映射）+ 前端 `src/api/frame.ts`（encode/decode + callApi）。
+- **err_code→HTTP**：宿主把回帧 err_code 直接当 HTTP 状态，插件级错误帧必须换算（400/404/409/413/500）。
+- **复用 Room push**：检查等异步结果经 dynamic.Server.Push → BROADCAST → Room 面 Envelope JSON（op=checks.done），前端另以 API 轮询兜底；"最近结果"槽位以小 mutex 保护 = 对 recv loop 唯一访问者契约的**已登记受控例外**（跨进程无 mailbox 可回流）。
 
 ## 5. 决策记录（每条：选择 → 驱动 → 证据）
 

@@ -165,9 +165,9 @@ demo 任务 running→progress→cancel→done 全链路 curl+浏览器验证；
 
 | 项 | 说明 |
 |---|---|
-| D4 XLSX 两端 I/O | 客户端 SheetJS + 服务端 excelize + Vulos Charts 隐藏表回环（API 面承载） |
-| D5 protected ranges | 服务端 fail-closed 校验（对照已存储旧内容） |
-| D6 Room 持久化 | 机制已在 example_innerdb 验证（写穿+水合），按 diwan 08 §8 落地 |
+| D4 XLSX 两端 I/O ✅ 2026-10-28 | 服务端 excelize 保真路径落地（diwan sheets_export 逐字移植 → diwansheets backend/xlsxio）+ Vulos Charts 隐藏表回环，API 面 0x0010/0x0011（proto 告警字段替代 HTTP 头，导入解析不落库经 Room 写路径——08 §7 已登记）；gRPC 帧上限两端 4→16MiB；e2e TestXlsxApiSmoke 绿。客户端 SheetJS 轻路径为 D2 既有移植，原样保留（双路径分工照抄 diwan） |
+| D5 protected ranges ✅ 2026-10-29 | 服务端 fail-closed 执法落地：RoomContext.IdentityOf/Owner（可信身份 + 首进者属主）、core 写方法内双检（cell 矩形 + 定义存活，diwan 字段集对齐）、流协议透传 requester/owner、拒绝=1003；e2e TestProtectedRangeSmoke 双身份全语义绿（偏离 5 条登记 diwan 08 §7） |
+| D6 Room 持久化 ✅ 2026-10-31 | diwansheets core 写穿+水合落地（innerdb 机制移植：SQLite WAL 多实例、LWW 下推 SQL、墓碑水合、写穿失败拒写 fail-closed；DIWANSHEETS_DB 契约）；空闲回收 2026-10-07 已落地。浏览器重启恢复硬验收 + 单测 6 件绿。通用 types 层 Persistable 契约留待第三次需求再抽象（08 §7 登记） |
 
 与批次 2/3 并行的冲突面小（不同仓）；宿主侧校验点若与 P2 引擎层改动相遇，以 rebase 顺序解决。
 

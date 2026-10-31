@@ -14,3 +14,4 @@ dist/
 installed/
 staging/
 sdk/cmd/pluginpack/
+diwansheets.db

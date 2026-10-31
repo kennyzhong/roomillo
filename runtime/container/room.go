@@ -28,34 +28,35 @@ const (
 
 type message struct {
 	kind messageKind
-	from string            // 业务消息的发送者 connID
+	from string           // 业务消息的发送者 connID
 	env  types.Envelope   // 业务消息
 	sub  types.Subscriber // join/leave 的目标成员
 	fn   func()           // 定时回调（Actor 循环内执行）
 }
 
 type room struct {
-	id       string
-	typeName string // Recipe.Type（管理页按类型聚类观测用）
-	mailbox  chan message
-	quit     chan struct{}
-	done     chan struct{}
-	closed   atomic.Bool
+	id         string
+	typeName   string // Recipe.Type（管理页按类型聚类观测用）
+	mailbox    chan message
+	quit       chan struct{}
+	done       chan struct{}
+	closed     atomic.Bool
 	members    map[string]types.Subscriber
-	memberN    atomic.Int64  // 成员数（join/leave 在 mailbox 内维护——读安全）
+	memberN    atomic.Int64 // 成员数（join/leave 在 mailbox 内维护——读安全）
 	identities atomic.Value // []string 排序后的成员身份快照（join/leave 维护，T3 审计/展示口径）
-	plugins  map[string]types.Plugin
-	features map[string]types.Feature
-	log      *slog.Logger
+	owner      atomic.Value // string：首个以非空身份进入的成员（D5 属主，粘滞不改选）；零值=空串未定
+	plugins    map[string]types.Plugin
+	features   map[string]types.Feature
+	log        *slog.Logger
 
 	// 空闲回收（ARCHITECTURE.md §6.2，cloudillo 对应：实例上限 + 逐出）：
 	// 最后一个成员离开后起宽限计时（Manager 注入 grace 与销毁回调）；宽限期内
 	// 有人 join 则取消。计时器经 mailbox（msgTick）触发——回收动作仍在 Actor
 	// 循环内执行，"Room 是唯一写作者"不变。
-	idleGrace      time.Duration
-	onIdleTimeout  func(roomID string) // Manager 注入；在 Actor 循环内调用
-	idleTimerC     <-chan time.Time    // nil = 无待触发计时
-	idleTimerStop  chan struct{}       // 非 nil = 有待取消的计时器
+	idleGrace     time.Duration
+	onIdleTimeout func(roomID string) // Manager 注入；在 Actor 循环内调用
+	idleTimerC    <-chan time.Time    // nil = 无待触发计时
+	idleTimerStop chan struct{}       // 非 nil = 有待取消的计时器
 }
 
 func newRoom(id, typeName string, mailboxSize int, log *slog.Logger) *room {
@@ -98,6 +99,31 @@ func (r *room) refreshIdentities() {
 	r.identities.Store(out)
 }
 
+// claimOwner 记录首个以非空身份进入的成员为属主（Actor 循环内调用）。
+// 粘滞：属主离开不改选（diwan fileacl owner 语义——保护不因创建者离线失效）。
+func (r *room) claimOwner(sub types.Subscriber) {
+	if im, ok := sub.(interface{ Identity() string }); ok {
+		if id := im.Identity(); id != "" {
+			// 仅 Actor 循环内调用（串行），Load-or-Store 即粘滞；atomic.Value
+			// 首存要求 Store/CAS(nil)，零值无法作 CAS 目标。
+			if _, has := r.owner.Load().(string); !has {
+				r.owner.Store(id)
+			}
+		}
+	}
+}
+
+// identityOf 解析成员真实身份（Actor 循环内调用；跨 goroutine 场景走 mail化路径，
+// 不做无锁读）。duck-typing 同 refreshIdentities——Subscriber 接口不带 Identity。
+func (r *room) identityOf(memberID string) string {
+	if sub, ok := r.members[memberID]; ok {
+		if im, ok := sub.(interface{ Identity() string }); ok {
+			return im.Identity()
+		}
+	}
+	return ""
+}
+
 // MemberIdentities 当前成员真实身份快照（原子读，跨 goroutine 安全）。
 func (r *room) MemberIdentities() []string {
 	if v, ok := r.identities.Load().([]string); ok {
@@ -125,7 +151,18 @@ func (c roomCtx) Logger() *slog.Logger {
 	return c.r.log.With("room", c.r.id)
 }
 func (c roomCtx) Broadcast(env types.Envelope, exceptID string) { c.r.broadcast(env, exceptID) }
-func (c roomCtx) Notify(ids []string, env types.Envelope)        { c.r.notify(ids, env) }
+func (c roomCtx) Notify(ids []string, env types.Envelope)       { c.r.notify(ids, env) }
+
+// IdentityOf/Owner（D5 fail-closed 执法的身份源）：见 types.RoomContext 契约。
+func (c roomCtx) IdentityOf(memberID string) string { return c.r.identityOf(memberID) }
+
+func (c roomCtx) Owner() string {
+	if v, ok := c.r.owner.Load().(string); ok {
+		return v
+	}
+	return ""
+}
+
 func (c roomCtx) After(d time.Duration, fn func()) {
 	// 定时器到点后把回调作为消息投回 mailbox——回调在 Actor 循环内执行，
 	// 这是"禁止插件起 goroutine"的合法替代路径。
@@ -198,6 +235,7 @@ func (r *room) handle(m message) {
 	case msgJoin:
 		r.members[m.sub.ID()] = m.sub
 		r.memberN.Store(int64(len(r.members)))
+		r.claimOwner(m.sub)
 		r.refreshIdentities()
 		r.cancelIdleTimer()
 		r.log.Info("member joined", "member", m.sub.ID(), "total", len(r.members))

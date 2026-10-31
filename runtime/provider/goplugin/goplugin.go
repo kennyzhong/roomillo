@@ -22,7 +22,13 @@ import (
 
 	hclog "github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-plugin"
+	"google.golang.org/grpc"
 )
+
+// grpcFrameLimit 单帧上限（D4）：XLSX 导入请求（桥限 8MiB）与导出应答都经
+// API 帧/同步帧整体过流，gRPC 默认单消息 4MiB 会截断大载荷——两端统一抬到 16MiB
+//（客户端 dial + 子进程 serve 各自设置，见各插件 main 的 GRPCServer）。
+const grpcFrameLimit = 16 << 20
 
 type GoPlugin struct {
 	exeDir string // 子进程 exe 所在目录
@@ -94,6 +100,12 @@ func (g *GoPlugin) launch(name string) (*proc, error) {
 		Cmd:              cmd,
 		Stderr:           procStderr,
 		Logger:           hclog.New(&hclog.LoggerOptions{Level: hclog.Error, Output: logOut}),
+		GRPCDialOptions: []grpc.DialOption{
+			grpc.WithDefaultCallOptions(
+				grpc.MaxCallRecvMsgSize(grpcFrameLimit),
+				grpc.MaxCallSendMsgSize(grpcFrameLimit),
+			),
+		},
 	})
 	rpcClient, err := cfg.Client()
 	if err != nil {

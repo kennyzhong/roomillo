@@ -67,6 +67,11 @@
 
 ### 2.1 改什么（按层）
 
+> **移植纪律（2026-10-27 用户定案）**：原工程 slg_map **只读不动**；拷贝进插件后改拷贝；**只有 UI 模块可变**。
+> 分层判据：① 冻结件原样拷贝（core/hex-linear、sab-layout、sabProtocol、binProtocol、workers/*、leaflet/deckgl 集成层 use-leaflet/MapCanvas 渲染管线/use-viewport）；② 数据逻辑层（stores/composables 非 UI 部分）拷贝尽量不动；③ 传输层是**唯一协议改造点**（本节 ② + ③ 的形态接入）——数字 api 码的语义保留、映射成 Envelope op，上层不感知；④ UI 壳重写。
+> 口诀：**改 UI 不改数据，改信封不改语义，渲染管线不碰**。
+> 推论：后端内部行为问题（如 G-021 AfterFunc）**不阻塞 UI 移植**——接入 roomillo 形态时原样带过来，修复作为独立小任务（修法见 SLG doc/AGENTS GOTCHAS G-021）。
+
 **① 入口壳（新写，~50 行）**
 - `main.ts`：`connectShell()` 握手取 identity → 挂载 SLG 根组件（Vue3 createApp 不变）。
 - vite：`base:'/apps/<type>/'`、outDir、`@roomillo/shell-client`（file: 依赖 + 目标包有 exports 字段）。
@@ -89,11 +94,16 @@
 
 ### 2.2 SLG 特有问题预警（来自 doc 核对结论，动手前先读）
 
-1. `feeder.go:73` 的 `time.AfterFunc`——迁移即修（用 `RoomContext.After` 重写 `EvAccumulateFlush`，照看门狗模式）；
+> 2026-10-27 复核（用户自调服务器+leaflet/deckgl 后）：未修项基本原样；新增两件事——
+> ① `frontend/src/core/apiProtocol.ts` 已扩到 **8 个数字码**（含 `MARCH_UPDATE 0x0008` 行军线、`CHUNK_DEL/SUBSCRIBE_SUCCESS/ERROR/ALLIANCE_LIST/VIEWER_INFO`），SLG doc/AGENTS/CONTRACTS.md 未记录，移植做 op 对照表时以此文件为准；
+> ② **生产模式瓦片路由是真 bug**：`main.go` 只伺服 `/assets` + NoRoute 兜底返回 index.html，`/tiles/L1/*` 在 prod 下会拿到 HTML（dev 靠 vite 伺服 `frontend/public/tiles` 才正常）——移植时给插件形态补 `/tiles/:layer/:z/:x/:y` 路由。
+
+1. `feeder.go:73` 的 `time.AfterFunc`——按移植纪律**不阻塞 UI 移植**，作为后端独立修复任务（用 `RoomContext.After` 重写 `EvAccumulateFlush`，照看门狗模式）；
 2. SAB 读取机制（rAF 轮询 vs postMessage）——**需要你拍板**，两案皆可，迁移不强制；
-3. WS 数字 api 码 → 回归 CONTRACTS 的 JSON 契约，或保留 protobuf 走 ctype（见 §三）；
+3. WS 数字 api 码 → 按 §2.1② 做成 transport adapter 映射 Envelope op，语义不变；编码选 protojson 或 base64（见 §三）；
 4. `viewport.worker.ts`/`aggregation.worker.ts` 是 0 字节空文件（契约定稿未实现）——移植时跳过或补实现，别当现成依赖；
-5. 瓦片接口实际是 `SaveTile/LoadTile`（文档写的 TileImageStore 签名已漂移）——以代码为准。
+5. 瓦片接口实际是 `SaveTile/LoadTile`（文档写的 TileImageStore 签名已漂移）——以代码为准；
+6. 生产模式瓦片路由缺失（见上方复核 ②）。
 
 ### 2.3 建议切片
 
