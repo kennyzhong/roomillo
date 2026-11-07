@@ -40,7 +40,11 @@ function openStream(fromSeq = 0) {
   clearTimeout(reconnectTimer)
   status.value = 'connecting'
   const auth = direct.value.ticket ? `?ticket=${encodeURIComponent(direct.value.ticket)}` : ''
-  ws = new WebSocket(`${direct.value.base}/api/console/ws${auth}`)
+  // GB-WS：协议感知（https 页面必须 wss；server 形态同源；desktop 用 httpBase 去掉 scheme）
+  // 原 server 分支拼出相对路径 "/api/console/ws" —— WebSocket 构造器要求绝对 URL，直接抛 invalid。
+  const wsScheme = location.protocol === 'https:' ? 'wss' : 'ws'
+  const wsHost = direct.value.base ? direct.value.base.replace(/^wss?:\/\//, '') : location.host
+  ws = new WebSocket(`${wsScheme}://${wsHost}/api/console/ws${auth}`)
   ws.onopen = () => {
     ws.send(
       JSON.stringify({
