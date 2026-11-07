@@ -21,8 +21,9 @@ upstream roomillo {
 }
 
 server {
-    listen 443 ssl;
-    http2 on;
+    # HTTP/2：旧语法 listen 内联（nginx <1.25.1 兼容；新版会提示 deprecated 但可用）。
+    # 1.25.1+ 可改用：listen 443 ssl;  http2 on;
+    listen 443 ssl http2;
     server_name _;                     # 有域名/主机名再改；证书 SAN 对应即可
 
     ssl_certificate     /etc/nginx/ssl/roomillo.crt;
