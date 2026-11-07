@@ -793,12 +793,14 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 	// 动态瓦片仍在原 slg_map 服务器(:8080)——VIEWPORT_SYNC→feeder→瓦片生成、
 	// SPRITE_CHUNK_UPDATE 二进制帧、march 等均由它承载。strip /legacy 前缀;
 	// WS 升级由 httputil 反代透传(Go 1.12+ 支持)。TODO(S2): 数据面移入插件后删除。
-	legacyProxy := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: "localhost:8080"})
+	// 目标显式 127.0.0.1（localhost 在 Linux 会先解析 [::1]，legacy 服务只听 v4 时
+	// 会出现 dial tcp [::1]:8080 connection refused 的假故障，2026-11-07 实测）。
+	legacyProxy := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: "127.0.0.1:8080"})
 	legacyDirector := legacyProxy.Director
 	legacyProxy.Director = func(req *http.Request) {
 		legacyDirector(req)
 		req.URL.Path = strings.TrimPrefix(req.URL.Path, "/legacy")
-		req.Host = "localhost:8080"
+		req.Host = "127.0.0.1:8080"
 	}
 	mux.HandleFunc("/legacy/", legacyProxy.ServeHTTP)
 
