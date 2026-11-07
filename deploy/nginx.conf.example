@@ -1,0 +1,69 @@
+# roomillo nginx 前门样例（deploy/nginx.conf.example，2026-11-07）
+#
+# 铁律（ARCHITECTURE.md §3）：nginx 永远只准反代到 Go 二进制，永远不准直通插件
+# Upstream——一切数据面必须穿过鉴权链。本样例 = 纯反代 + WS 透传 + TLS 终结。
+#
+# 静态（shell + 插件前端）已内嵌 Go 二进制并由其伺服（SPA 兜底、COOP/COEP 头、
+# installed/ overlay 都在 Go 侧）——nginx 不落任何静态文件、不做 try_files。
+# HTTPS 兼带解锁 secure context（Linux 非 localhost 的 SAB/3D 渲染依赖它）。
+
+upstream roomillo {
+    server 127.0.0.1:8090;   # Go 侧 -addr（建议只绑 127.0.0.1：-addr 127.0.0.1:8090）
+    keepalive 32;
+}
+
+server {
+    listen 80;
+    server_name roomillo.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name roomillo.example.com;
+
+    ssl_certificate     /etc/nginx/ssl/roomillo.crt;
+    ssl_certificate_key /etc/nginx/ssl/roomillo.key;
+
+    # 动态安装 zip 上限 256MB（宿主 MaxUploadBytes）；插件 API 面 8MiB 在此之内
+    client_max_body_size 300m;
+
+    # Go 不压缩静态——nginx 对代理响应做文本压缩
+    gzip on;
+    gzip_proxied any;
+    gzip_comp_level 5;
+    gzip_types text/css application/javascript application/json image/svg+xml text/plain;
+
+    # —— WS 两条：gate /ws 与 Console /api/console/ws（升级透传 + 长超时） ——
+    location /ws {
+        proxy_pass http://roomillo;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+    location /api/console/ws {
+        proxy_pass http://roomillo;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_read_timeout 3600s;
+    }
+
+    # —— 其余全部反代到 Go：静态、/api/*、/api/plugin/*、/apps/*、/legacy*（由 Go
+    #    内部再转 legacy 服务）、/healthz。不区分缓存：入口 html Go 已发 no-cache，
+    #    资产未版本化（未决项 #6）前不宜激进缓存。 ——
+    location / {
+        proxy_pass http://roomillo;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300s;
+    }
+}
