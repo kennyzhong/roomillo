@@ -154,16 +154,15 @@ func (m *Manager) ClearCookie(w http.ResponseWriter) {
 // RegisterRoutes 把 /api/session 的三个端点挂到 mux。
 // 契约（shell 的 auth.js 依赖这三条）：
 //
-//	GET  /api/session        → 200 {"identity":"..."} | 401
+//	GET  /api/session        → 200 {"identity":"..."}；未登录 = 200 {"identity":""}
+//	  （不回 401：壳每次启动都探测登录态，401 会在浏览器控制台刷 ERR_ABORTED，
+//	   且唯一消费方 auth.js 对空身份与 401 同样处理——fail-closed 语义不受影响，
+//	   本端点只读、不泄任何信息）
 //	POST /api/session/login  → {"user":"..."} → 200 Set-Cookie | 400
 //	POST /api/session/logout → 200 清 cookie
 func (m *Manager) RegisterRoutes(mux *http.ServeMux, log *slog.Logger) {
 	mux.HandleFunc("GET /api/session", func(w http.ResponseWriter, r *http.Request) {
-		id, ok := m.FromRequest(r)
-		if !ok {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
+		id, _ := m.FromRequest(r) // 未登录 = 空身份(见上方契约注释)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"identity": id})
 	})

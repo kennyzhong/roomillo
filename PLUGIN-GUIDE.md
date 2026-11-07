@@ -28,7 +28,7 @@ plugins.lock（或 -plugins 参数）
 | 形态 | 判据 | Recipe 字段 |
 |---|---|---|
 | 进程内（Local） | 轻量、无隔离需求 | 默认（`Subprocess:false`） |
-| 子进程（goplugin） | 崩溃隔离、每 Room 独立实例、自带重依赖（如 excelize） | `Subprocess:true` + `Handshake` + `NewRPCStub` + `NewRemote` |
+| 子进程（goplugin） | 崩溃隔离、自带重依赖（如 excelize）；**每类型一个共享子进程、多 Room 承载**（v3：每流一个 Handler 实例，隔离由 HandlerFactory 结构保证） | `Subprocess:true` + `Handshake` + `NewRPCStub` + `NewRemote` |
 | 远端（Upstream） | 插件=别团队远端服务 | `Upstream` 非空（internal/proxy 留位，未落地） |
 
 子进程传输 = **单条 gRPC 常驻双向流**（`sdk/proto/plugin.proto`，Phase D 已落地）。
@@ -64,7 +64,8 @@ plugins.lock（或 -plugins 参数）
             └─ WebSocket /ws（cookie 随行 = 升级前鉴权）
                  └─ 首帧 {"feature":"container","op":"join","payload":{room,type}}
                       → gate 校验 → RoomManager.GetOrCreate(room,type)
-                         → Provider.Instantiate（子进程形态：每 Room 独立 exe + gRPC 流 + INIT 握手）
+                         → Provider.Instantiate（v3：附着该类型的共享子进程（refcount++，首 Room 拉起）；
+                           每 Room 一条流，INIT 带 room id，子进程侧 HandlerFactory 建本房间 Handler 实例）
                          → Feature.Init（Requires 注入校验）→ mailbox actor 启动
                       → 之后 Envelope{feature:<FeatureName>, op, reqId} 逐帧进出
                          ├─ 请求→Feature.Handle（Actor 循环内，串行）→ reply(reqId) 或 errCode
@@ -136,11 +137,26 @@ curl http://127.0.0.1:8090/api/apps                # 出现 <type> 即装配成�
 8. **8090 被旧进程占用**会连上老二进制（cookie 名都不对），重启前 `taskkill //F //IM roomillo-server.exe`。
 9. fortune-sheet 空表名称框显示 `A1:NaN`——装饰性怪癖（PoC 期已知），数据模型落地时处理。
 10. 子进程日志必须走 **stderr**（stdout 是 go-plugin 握手通道）。
+11. **v3 一进程多 Room（2026-11-07）**：子进程侧 Handler 必须经 HandlerFactory 每 Room 建实例（跨房状态不可表达=结构防线）；Room 级推送用工厂注入的 RoomPusher（定向本房间流、After 流关闭自停），进程级服务扇出才用 Server.Push；per-Room 存档窗口 = RoomCloser.CloseRoom()（流关闭时调用）；协议升 ProtocolVersion（当前 v3）必须宿主与插件 exe 同步重编，否则握手期响亮失配；生命周期 Lifecycle(Init/Start/Stop) 由 Serve 自动编排，配置经 ROOMILLO_PLUGIN_CONFIG 注入。
 
-## 8. 插件 API 面（D1b 已落地，2026-10-03）
+## 8. 插件 API 面（D1b 已落地 2026-10-03；首个插件级落地 = gd_editor 2026-10-24）
 
-`POST /api/plugin/{type}/{id}` 已上线：cookie 鉴权 → 按 type 定位（GetOrCreate）Room 的插件实例 →
+`POST /api/plugin/{type}/{id}`：cookie 鉴权 → 按 type 定位（GetOrCreate）Room 的插件实例 →
 `[2字节 type（大端）][protobuf]` 请求体经 gRPC 流透传到插件内部 ApiRouter → 应答体原样返回
-（HTTP 状态 = 插件回帧 err_code，0=200）。参考实现：roomillo.plugin.diwansheets 的 `api.go`
-（ApiRouter）+ `remote.go`（types.APIHandler）+ 前端 `src/room/apiProto.ts`（手写最小编解码——
-消息增多后建议切 protobuf-es 生成式）。契约全文：app/ARCHITECTURE.md §4.5。
+（HTTP 状态 = 插件回帧 err_code，0=200）。契约全文：app/ARCHITECTURE.md §4.5（含 gd_editor 实施回填）。
+
+**标准样板（2026-10-24 gd_editor 定型，新插件照抄）**——`roomillo.plugin.gd_editor`：
+
+1. **proto 归插件仓**：`proto/gdeditor.proto`（type 对照表 + err_code 表写文件头 = 唯一注册处）。
+2. **双端生成**：`scripts/gen-proto.sh` 一条命令——Go `protoc-gen-go`（PATH 须有）+
+   TS `@bufbuild/protoc-gen-es`（devDep；Windows 必须 `--plugin=` 指向 `.cmd` 包装器）。
+3. **后端 router**：`backend/internal/api/router.go`——剥 2 字节 type → switch 分发；
+   统一错误帧 `0x0000 ApiError` 且 err_code→HTTP 换算（400/404/409/413/500，宿主直接拿回帧
+   err_code 当 HTTP 状态）。
+4. **前端 frame.ts**：`frontend/src/api/frame.ts`（帧编解码 + callApi）+ `gdeditor.ts`
+   （各 op 具名函数 + pb→本地类型映射）。
+5. **异步结果回流**：长任务（如沙盒检查）goroutine 跑 → `dynamic.Server.Push`（BROADCAST，
+   Room 面 Envelope JSON）推完成事件，前端 API 轮询兜底；结果槽位小 mutex = recv loop
+   唯一访问者契约的已登记例外（见 handlers.go 头注释）。
+6. **子进程数据目录**：宿主 INIT 帧不传路径——插件自定 `exe 同级 data/<roomID>/`
+   （env 覆盖：gd_editor 用 `GDEDITOR_DATA`/`GDEDITOR_PYTHON`）。

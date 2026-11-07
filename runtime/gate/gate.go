@@ -156,9 +156,11 @@ func (g *Gate) serveWS(w http.ResponseWriter, r *http.Request) {
 	m := core.NewWSMemberWithIdentity("c"+itoa(g.nextID.Add(1)), conn, identity)
 	defer room.Leave(m.ID())
 	room.Join(m)
+	// reqId 必须回显：SDK 侧按 (flags=Response && reqId!=0) 关联 pending（同 errorEnv 惯例、
+	// container 分发 room.go:319 亦回显）；缺 reqId 的应答会被客户端当孤儿帧丢弃→join 超时。
 	writeEnv(r.Context(), conn, types.Envelope{
 		Ver: types.Ver1, Flags: types.FlagResponse,
-		Feature: "container", Op: "join",
+		Feature: "container", Op: "join", ReqID: env.ReqID,
 		Payload: []byte(`{"member":"` + m.ID() + `"}`),
 	})
 	g.log.Info("ws member connected", "member", m.ID(), "room", jr.Room, "identity", identity)

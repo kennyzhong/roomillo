@@ -5,6 +5,13 @@ SHELL := /bin/sh
 GO      ?= go
 PYTHON  ?= python
 BIN_DIR := bin
+# 跨平台（GB-1）：二进制后缀按 GOOS（windows=.exe，其余无后缀）。
+GOOS    ?= $(shell $(GO) env GOOS)
+ifeq ($(GOOS),windows)
+EXE_EXT := .exe
+else
+EXE_EXT :=
+endif
 
 .PHONY: default install frontend gen probe server desktop plugins build work dev-server run test smoke kill clean help
 
@@ -17,7 +24,7 @@ help:
 	@echo "make gen-all      全量装配版 gen（内置精简 lock 之上的开发全量）"
 	@echo "make packages     打 6 个动态插件包 → origin/（拷包即装，D23）"
 	@echo "make probe        执行真实注册表 → build/recipes.json（Type 冲突在此暴露）"
-	@echo "make server       bin/roomillo-server.exe（单执行文件）"
+	@echo "make server       bin/roomillo-server$(EXE_EXT)（单执行文件）"
 	@echo "make desktop      bin/roomillo-desktop.exe（单执行文件，插件 exe 内嵌）"
 	@echo "make plugins      按 plugins.lock exe= 编译子进程插件 → bin/plugins/"
 	@echo "make build        = frontend + gen + probe + plugins + server + desktop"
@@ -42,7 +49,7 @@ gen:
 
 # 开发期全量装配（内置精简 lock 之上）：单行定义——续行产生的 TAB 会把
 # -plugins 的值在 shell 里拆散（实测只有第一段生效）。
-DEV_PLUGINS = roomillo/plugins/ui-template/backend,roomillo/plugin/exampleinnerdb/innerdb,roomillo/plugin/exampleinnerdb/timer,roomillo/plugin/examplecrud/crud,roomillo/plugin/gdeditor,roomillo/plugin/slghexmap,roomillo/plugin/slgperfcatch,roomillo/plugin/sheets/plugin,roomillo/plugin/diwansheets/backend/plugin
+DEV_PLUGINS = roomillo/plugins/ui-template/backend,roomillo/plugin/exampleinnerdb/innerdb,roomillo/plugin/exampleinnerdb/timer,roomillo/plugin/examplecrud/crud,roomillo/plugin/admintemplate/admin,roomillo/plugin/gdeditor,roomillo/plugin/slghexmap,roomillo/plugin/slgperfcatch,roomillo/plugin/sheets/plugin,roomillo/plugin/diwansheets/backend/plugin,roomillo/plugin/neuralsnake
 
 gen-all:
 	$(GO) run ./cmd/genregistry -plugins $(DEV_PLUGINS)
@@ -59,7 +66,7 @@ probe:
 	@cat build/recipes.json
 
 server:
-	$(GO) build -o $(BIN_DIR)/roomillo-server.exe ./cmd/server
+	$(GO) build -o $(BIN_DIR)/roomillo-server$(EXE_EXT) ./cmd/server
 
 desktop:
 	$(GO) build -tags desktop,production -ldflags "-H windowsgui" -o $(BIN_DIR)/roomillo-desktop.exe ./cmd/desktop
@@ -69,7 +76,7 @@ plugins:
 		exe=$${exe#exe=}; \
 		name=$$(basename $$exe); name=$${name%-plugin}; \
 		echo "building plugin exe: $$name <- $$exe"; \
-		$(GO) build -C $$exe -o "$(abspath $(BIN_DIR)/plugins)/$$name.exe" ./... ; \
+		$(GO) build -C $$exe -o "$(abspath $(BIN_DIR)/plugins)/$$name$(EXE_EXT)" ./... ; \
 	done
 
 build: frontend gen probe plugins server desktop
@@ -83,7 +90,7 @@ dev-server: gen
 	$(GO) run ./cmd/server
 
 run: server
-	./$(BIN_DIR)/roomillo-server.exe
+	./$(BIN_DIR)/roomillo-server$(EXE_EXT)
 
 test:
 	$(GO) test ./...
@@ -93,22 +100,22 @@ test:
 	done
 
 smoke: gen-all
-	-@taskkill //F //IM roomillo-server.exe 2>/dev/null || true
-	@for exe in $$(grep -E '^[^#]*exe=' plugins.lock | awk '{print $$2}' | sed 's/exe=//'); do 		name=$$(basename $$exe | sed 's/-plugin$$//'); 		taskkill //F //IM $$name.exe 2>/dev/null || true; 	done
-	$(GO) build -o $(BIN_DIR)/roomillo-server.exe ./cmd/server
-	./$(BIN_DIR)/roomillo-server.exe &
+	-@taskkill //F //IM roomillo-server$(EXE_EXT) 2>/dev/null || true
+	@for exe in $$(grep -E '^[^#]*exe=' plugins.lock | awk '{print $$2}' | sed 's/exe=//'); do 		name=$$(basename $$exe | sed 's/-plugin$$//'); 		taskkill //F //IM $$name$(EXE_EXT) 2>/dev/null || true; 	done
+	$(GO) build -o $(BIN_DIR)/roomillo-server$(EXE_EXT) ./cmd/server
+	./$(BIN_DIR)/roomillo-server$(EXE_EXT) &
 	sleep 3
 	$(GO) test -run "Smoke" -v ./e2e
-	taskkill //F //IM roomillo-server.exe 2>/dev/null || true
+	taskkill //F //IM roomillo-server$(EXE_EXT) 2>/dev/null || true
 
 # kill 杀掉宿主与全部插件子进程（开发期清理）——孤儿插件进程会锁住
 # bin/plugins/<名>.exe，让 make plugins/build 报 "being used by another process"。
 # 注意插件子进程的 exe 名 = cmd 目录名去 -plugin（与宿主进程名不同，要分开杀）。
 kill:
-	-@taskkill //F //IM roomillo-server.exe 2>/dev/null || true
+	-@taskkill //F //IM roomillo-server$(EXE_EXT) 2>/dev/null || true
 	-@taskkill //F //IM roomillo-desktop.exe 2>/dev/null || true
 	-@taskkill //F //IM legacyapp-server.exe 2>/dev/null || true
-	@for exe in $$(grep -E '^[^#]*exe=' plugins.lock | awk '{print $$2}' | sed 's/exe=//'); do 		name=$$(basename $$exe | sed 's/-plugin$$//'); 		taskkill //F //IM $$name.exe 2>/dev/null || true; 	done
+	@for exe in $$(grep -E '^[^#]*exe=' plugins.lock | awk '{print $$2}' | sed 's/exe=//'); do 		name=$$(basename $$exe | sed 's/-plugin$$//'); 		taskkill //F //IM $$name$(EXE_EXT) 2>/dev/null || true; 	done
 	-@taskkill //F //IM legacyapp-plugin.exe 2>/dev/null || true
 	@echo "kill: 宿主与插件子进程已清理"
 

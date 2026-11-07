@@ -774,6 +774,21 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 	if legacyTilesDir == "" {
 		legacyTilesDir = "E:/Proj/slg_map/frontend/public/tiles"
 	}
+	// 【S2】插件生成瓦片目录(slg_hex_map 插件后端 tilesvc 的输出,优先于 legacy 静态):
+	// 缺省 = 宿主 exeDir/plugins/data/slg_hex_map/tiles,与插件子进程缺省输出
+	// (exeDir/data/slg_hex_map/tiles,exe 在 plugins/ 下)落到同一路径;
+	// SLGHEXMAP_TILES_DIR 可同时覆盖两侧。
+	var genTilesDirs []string
+	if d := os.Getenv("SLGHEXMAP_TILES_DIR"); d != "" {
+		genTilesDirs = append(genTilesDirs, d)
+	} else if exe, err := os.Executable(); err == nil {
+		// 候选 1:bin/plugins 布局(插件 exe = exeDir/plugins/slg_hex_map.exe);
+		// 候选 2:installed 布局(插件 exe = exeDir/../installed/slg_hex_map/slg_hex_map.exe)。
+		genTilesDirs = append(genTilesDirs,
+			filepath.Join(filepath.Dir(exe), "plugins", "data", "slg_hex_map", "tiles"),
+			filepath.Join(filepath.Dir(exe), "..", "installed", "slg_hex_map", "data", "slg_hex_map", "tiles"),
+		)
+	}
 	// 【移植适配】legacy 数据面反代(HTTP+WS 统一):slg_hex_map 前端的数据 WS 与
 	// 动态瓦片仍在原 slg_map 服务器(:8080)——VIEWPORT_SYNC→feeder→瓦片生成、
 	// SPRITE_CHUNK_UPDATE 二进制帧、march 等均由它承载。strip /legacy 前缀;
@@ -792,6 +807,15 @@ func BuildHandler(log *slog.Logger, static fs.FS, opts Options) http.Handler {
 		rel = strings.ReplaceAll(rel, "..", "")
 		w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
 		w.Header().Set("Cache-Control", "public, max-age=86400")
+		// S2:插件新生成的瓦片优先(调色板重生成后的色以插件为准),
+		// 未生成的仍回退原工程静态瓦片。
+		for _, dir := range genTilesDirs {
+			genPath := filepath.Join(dir, filepath.FromSlash(rel))
+			if st, err := os.Stat(genPath); err == nil && !st.IsDir() {
+				http.ServeFile(w, r, genPath)
+				return
+			}
+		}
 		http.ServeFile(w, r, filepath.Join(legacyTilesDir, filepath.FromSlash(rel)))
 	})
 
