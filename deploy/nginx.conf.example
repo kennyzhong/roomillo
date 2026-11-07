@@ -1,42 +1,42 @@
-# roomillo nginx 前门样例（deploy/nginx.conf.example，2026-11-07）
+# roomillo nginx 配置样例（deploy/nginx.conf.example，2026-11-07 v2）
 #
-# 铁律（ARCHITECTURE.md §3）：nginx 永远只准反代到 Go 二进制，永远不准直通插件
-# Upstream——一切数据面必须穿过鉴权链。本样例 = 纯反代 + WS 透传 + TLS 终结。
+# **模式 A（本文件）：nginx 直出静态 + Go 兜底/业务** —— 多人/性能向：
+#   静态（shell + 编译集成插件前端）由 nginx sendfile 直出 + 长缓存；
+#   Go 只扛 WS/API/插件数据面。发行包（make linux-dist）含 public/ 目录
+#   （= shell/ + apps/<type>/ 静态产物），解包在 /opt/roomillo/public。
 #
-# 静态（shell + 插件前端）已内嵌 Go 二进制并由其伺服（SPA 兜底、COOP/COEP 头、
-# installed/ overlay 都在 Go 侧）——nginx 不落任何静态文件、不做 try_files。
-# HTTPS 兼带解锁 secure context（Linux 非 localhost 的 SAB/3D 渲染依赖它）。
+# 铁律不变（ARCHITECTURE.md §3）：**数据面（WS/API/插件面）永远只准反代到 Go**；
+# nginx 只出"只读静态"，一切带身份/写语义的路径照旧过鉴权链。
+#
+# 兜底链（三层自动接续，无需人工同步）：
+#   nginx public/apps/<type>  →（没有=动态安装插件）@go → Go 的 installed/ overlay
+#   →（再没有）Go 的 embed 兜底。二进制里的 embed 永远保留，删 public/ 也能跑（模式 B）。
+#
+# 【nginx add_header 继承坑】location 里一旦有自己的 add_header，就不再继承上级的——
+# 所以 COOP/COEP 在每个出 HTML 的 location 里显式写全，别只写在 server 段。
 
 upstream roomillo {
-    server 127.0.0.1:8090;   # Go 侧 -addr（建议只绑 127.0.0.1：-addr 127.0.0.1:8090）
+    server 127.0.0.1:8090;   # Go 侧 -addr 127.0.0.1:8090（只绑回环）
     keepalive 32;
-}
-
-server {
-    listen 80;
-    server_name roomillo.example.com;
-    return 301 https://$host$request_uri;
 }
 
 server {
     listen 443 ssl;
     http2 on;
-    server_name roomillo.example.com;
+    server_name _;                     # 有域名/主机名再改；证书 SAN 对应即可
 
     ssl_certificate     /etc/nginx/ssl/roomillo.crt;
     ssl_certificate_key /etc/nginx/ssl/roomillo.key;
 
-    # 动态安装 zip 上限 256MB（宿主 MaxUploadBytes）；插件 API 面 8MiB 在此之内
-    client_max_body_size 300m;
+    client_max_body_size 300m;         # 动态安装 zip 256MB 上限
 
-    # Go 不压缩静态——nginx 对代理响应做文本压缩
     gzip on;
     gzip_proxied any;
     gzip_comp_level 5;
     gzip_types text/css application/javascript application/json image/svg+xml text/plain;
 
-    # —— WS 两条：gate /ws 与 Console /api/console/ws（升级透传 + 长超时） ——
-    location /ws {
+    # —— WS 两条（升级透传 + 长超时；与静态无关，永远反代） ——
+    location = /ws {
         proxy_pass http://roomillo;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
@@ -45,7 +45,7 @@ server {
         proxy_read_timeout 3600s;
         proxy_send_timeout 3600s;
     }
-    location /api/console/ws {
+    location = /api/console/ws {
         proxy_pass http://roomillo;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
@@ -54,10 +54,57 @@ server {
         proxy_read_timeout 3600s;
     }
 
-    # —— 其余全部反代到 Go：静态、/api/*、/api/plugin/*、/apps/*、/legacy*（由 Go
-    #    内部再转 legacy 服务）、/healthz。不区分缓存：入口 html Go 已发 no-cache，
-    #    资产未版本化（未决项 #6）前不宜激进缓存。 ——
+    # —— shell hashed 资产（vite 产物带内容 hash）→ 长缓存 ——
+    location /assets/ {
+        root /opt/roomillo/public/shell;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+
+    # —— 插件前端：nginx 先出 public/apps/<type>；没有的（动态安装）回退 @go ——
+    # 正则捕获 app 段做 SPA 兜底（/apps/<type>/ 深路由回落该插件自己的 index.html）。
+    location ~ ^/apps/(?<app>[^/]+)(?<rest>/.*)?$ {
+        root /opt/roomillo/public;
+        try_files /apps/$app$rest /apps/$app/index.html @go;
+        add_header Cross-Origin-Opener-Policy same-origin;     # SAB/跨域隔离（文档响应必备）
+        add_header Cross-Origin-Embedder-Policy credentialless;
+        add_header Cache-Control "no-cache";                    # 入口 html 不缓存（hashed 资产浏览器自身带 hash）
+    }
+
+    # —— shell 入口 + SPA 兜底 ——
     location / {
+        root /opt/roomillo/public/shell;
+        try_files $uri /index.html;
+        add_header Cross-Origin-Opener-Policy same-origin;
+        add_header Cross-Origin-Embedder-Policy credentialless;
+        add_header Cache-Control "no-cache";
+    }
+
+    # —— 数据面/动态段：全部反代到 Go（铁律：过鉴权链） ——
+    location /api/ {
+        proxy_pass http://roomillo;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300s;
+    }
+    location /legacy/ {
+        proxy_pass http://roomillo;     # Go 内部再转 legacy 服务（127.0.0.1:8080）
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_read_timeout 300s;
+    }
+    location /legacy-tiles/ {
+        proxy_pass http://roomillo;
+        proxy_set_header Host $host;
+    }
+    location = /healthz {
+        proxy_pass http://roomillo;
+    }
+
+    # @go 兜底：动态安装插件的前端（installed/<type>/www，Go overlay 伺服）
+    location @go {
         proxy_pass http://roomillo;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -67,3 +114,9 @@ server {
         proxy_read_timeout 300s;
     }
 }
+
+# —— 模式 B（纯反代，单二进制极简部署）——
+# 删除上面全部静态 location（/assets/、/apps/、/），location / 改为：
+#     location / { proxy_pass http://roomillo; proxy_http_version 1.1;
+#                  proxy_set_header Host $host; proxy_read_timeout 300s; }
+# 其余（WS/API/legacy/healthz/@go）不变。此时静态全由 Go embed 伺服。
