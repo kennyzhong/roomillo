@@ -13,7 +13,7 @@ else
 EXE_EXT :=
 endif
 
-.PHONY: default install frontend gen probe server desktop plugins build work dev-server run test smoke kill clean linux-dist help
+.PHONY: default install frontend gen probe server desktop plugins build work dev-server run test smoke kill clean linux-dist start_server stop_server status_server help
 
 default: build
 
@@ -35,6 +35,8 @@ help:
 	@echo "make smoke        起服务器跑 e2e 冒烟，自动停止"
 	@echo "make clean        清理 bin/ build/"
 	@echo "make linux-dist   交叉编译 Linux 发行包（server+lock 插件）→ bin/roomillo-linux-<arch>-<日期>.tar.gz"
+	@echo "make start_server  服务器侧运维（DEPLOY_DIR=/opt/roomillo）：nohup 起部署机上的 roomillo"
+	@echo "make stop_server   服务器侧：pkill roomillo-server"
 
 install:
 	npm install
@@ -123,6 +125,23 @@ kill:
 clean:
 	rm -rf $(BIN_DIR) build
 
+# 服务器侧运维（GB-1 补充）：在**部署机**上执行（部署目录由 DEPLOY_DIR 指定，
+# 缺省 /opt/roomillo）。部署机没有源码仓时用发行包内的 deploy/Makefile.ops：
+#   make -f Makefile.ops start_server
+DEPLOY_DIR ?= /opt/roomillo
+SERVER_ADDR ?= 127.0.0.1:8090
+
+start_server:
+	@cd $(DEPLOY_DIR) && nohup ./roomillo-server -addr $(SERVER_ADDR) >> roomillo.log 2>&1 & echo "started → $(DEPLOY_DIR)roomillo.log"
+
+stop_server:
+	-pkill -f roomillo-server
+	@echo "stopped (roomillo-server)"
+
+status_server:
+	@ss -tlnp | grep -E ':8090|:443 ' || echo "(443/8090 未监听)"
+	@ps aux | grep "[r]oomillo-server" || echo "(roomillo-server 未运行)"
+
 # linux-dist（GB-1）：Windows 上交叉编译 Linux 发行包并打成单文件 tar.gz。
 # 布局 = roomillo-server + plugins/<name>（与宿主 ExeDir=exe 同级 plugins/ 约定一致，
 # 解包即可运行）。插件集 = plugins.lock exe= 项；GOARCH 可覆盖（默认 amd64）。
@@ -133,7 +152,8 @@ linux-dist:
 	GOOS=linux GOARCH=$(LINUX_GOARCH) $(GO) build -ldflags "-s -w" -o $(BIN_DIR)/dist/roomillo-server ./cmd/server
 	@grep -E '^[^#]*exe=' plugins.lock | while read -r _path exe; do 		exe=$${exe#exe=}; 		name=$$(basename $$exe); name=$${name%-plugin}; 		echo "linux plugin: $$name <- $$exe"; 		GOOS=linux GOARCH=$(LINUX_GOARCH) $(GO) build -C $$exe -ldflags "-s -w" -o "$(abspath $(BIN_DIR)/dist/plugins)/$$name" ./... ; 	done
 	@mkdir -p $(BIN_DIR)/dist/public
+	@cp deploy/Makefile.ops deploy/roomillo.service $(BIN_DIR)/dist/
 	@cp -r internal/webassets/dist/shell $(BIN_DIR)/dist/public/shell
 	@cp -r internal/webassets/dist/apps $(BIN_DIR)/dist/public/apps
-	@cd $(BIN_DIR)/dist && STAMP=$$(date +%Y%m%d) && tar -czf ../roomillo-linux-$(LINUX_GOARCH)-$$STAMP.tar.gz roomillo-server plugins public && echo "打包完成: bin/roomillo-linux-$(LINUX_GOARCH)-$$STAMP.tar.gz"
+	@cd $(BIN_DIR)/dist && STAMP=$$(date +%Y%m%d) && tar -czf ../roomillo-linux-$(LINUX_GOARCH)-$$STAMP.tar.gz roomillo-server plugins public Makefile.ops roomillo.service && echo "打包完成: bin/roomillo-linux-$(LINUX_GOARCH)-$$STAMP.tar.gz"
 	@echo "服务器侧: tar xzf <包> && chmod +x roomillo-server plugins/* && ./roomillo-server -addr :8090"

@@ -1,0 +1,25 @@
+# deploy/Makefile.ops —— 服务器侧运维（随发行包；无需源码仓/依赖仅 make+ss）
+# 用法（在解包目录）：
+#   make -f Makefile.ops start_server    # nohup 后台启动，日志 roomillo.log
+#   make -f Makefile.ops stop_server
+#   make -f Makefile.ops status_server
+# 可覆盖：ADDR=127.0.0.1:8090
+
+DEPLOY_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
+ADDR       ?= 127.0.0.1:8090
+LOG        ?= $(DEPLOY_DIR)/roomillo.log
+
+.PHONY: start_server stop_server status_server
+
+start_server:
+	@cd $(DEPLOY_DIR) && nohup ./roomillo-server -addr $(ADDR) >> $(LOG) 2>&1 & \
+	 sleep 1 && ss -tlnp | grep ':8090' >/dev/null 2>&1 && echo "started ✓ (log: $(LOG))" || echo "started（未探测到 8090，看 $(LOG)）"
+
+stop_server:
+	-pkill -f roomillo-server
+	@sleep 1; ss -tlnp | grep ':8090' >/dev/null 2>&1 && echo "still listening?!" || echo "stopped ✓"
+
+status_server:
+	@ss -tlnp | grep -E ':8090|:443 |:17443 ' || echo "(端口未监听)"
+	@ps aux | grep "[r]oomillo-server" || echo "(roomillo-server 未运行)"
+	@tail -5 $(LOG) 2>/dev/null || true

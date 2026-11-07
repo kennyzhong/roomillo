@@ -1,0 +1,17 @@
+# deploy/roomillo.service —— systemd 托管（比 nohup 抗挂：崩溃自拉 + 开机自启）
+# 安装：cp deploy/roomillo.service /etc/systemd/system/ && systemctl daemon-reload
+#       systemctl enable --now roomillo
+# 与 nohup 二选一——systemd 管着时别再 nohup 裸起（双实例抢 8090）。
+[Unit]
+Description=roomillo server
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/roomillo
+ExecStart=/opt/roomillo/roomillo-server -addr 127.0.0.1:8090
+Restart=on-failure
+RestartSec=2
+# 插件数据目录 env 按需追加（SLGHEXMAP_DATA/SLGPERF_DATA/TAILLOG_DATA/FORMA_DATA）
+
+[Install]
+WantedBy=multi-user.target
