@@ -13,7 +13,7 @@ else
 EXE_EXT :=
 endif
 
-.PHONY: default install frontend gen probe server desktop plugins build work dev-server run test smoke kill clean help
+.PHONY: default install frontend gen probe server desktop plugins build work dev-server run test smoke kill clean linux-dist help
 
 default: build
 
@@ -34,6 +34,7 @@ help:
 	@echo "make test         go test（全部 module）"
 	@echo "make smoke        起服务器跑 e2e 冒烟，自动停止"
 	@echo "make clean        清理 bin/ build/"
+	@echo "make linux-dist   交叉编译 Linux 发行包（server+lock 插件）→ bin/roomillo-linux-<arch>-<日期>.tar.gz"
 
 install:
 	npm install
@@ -121,3 +122,15 @@ kill:
 
 clean:
 	rm -rf $(BIN_DIR) build
+
+# linux-dist（GB-1）：Windows 上交叉编译 Linux 发行包并打成单文件 tar.gz。
+# 布局 = roomillo-server + plugins/<name>（与宿主 ExeDir=exe 同级 plugins/ 约定一致，
+# 解包即可运行）。插件集 = plugins.lock exe= 项；GOARCH 可覆盖（默认 amd64）。
+LINUX_GOARCH ?= amd64
+
+linux-dist:
+	@rm -rf $(BIN_DIR)/dist && mkdir -p $(BIN_DIR)/dist/plugins
+	GOOS=linux GOARCH=$(LINUX_GOARCH) $(GO) build -ldflags "-s -w" -o $(BIN_DIR)/dist/roomillo-server ./cmd/server
+	@grep -E '^[^#]*exe=' plugins.lock | while read -r _path exe; do 		exe=$${exe#exe=}; 		name=$$(basename $$exe); name=$${name%-plugin}; 		echo "linux plugin: $$name <- $$exe"; 		GOOS=linux GOARCH=$(LINUX_GOARCH) $(GO) build -C $$exe -ldflags "-s -w" -o "$(abspath $(BIN_DIR)/dist/plugins)/$$name" ./... ; 	done
+	@cd $(BIN_DIR)/dist && STAMP=$$(date +%Y%m%d) && tar -czf ../roomillo-linux-$(LINUX_GOARCH)-$$STAMP.tar.gz roomillo-server plugins && echo "打包完成: bin/roomillo-linux-$(LINUX_GOARCH)-$$STAMP.tar.gz"
+	@echo "服务器侧: tar xzf <包> && chmod +x roomillo-server plugins/* && ./roomillo-server -addr :8090"
