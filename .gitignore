@@ -15,3 +15,7 @@ installed/
 staging/
 sdk/cmd/pluginpack/
 diwansheets.db
+
+# sqlite 伴生文件
+*.db-shm
+*.db-wal

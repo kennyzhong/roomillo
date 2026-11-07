@@ -4,6 +4,10 @@
 set -e
 cd "$(dirname "$0")"
 
+# 跨平台（GB-1）：二进制后缀按 GOOS（windows=.exe，其余无后缀）。
+GOOS_VAL=$(go env GOOS)
+if [ "$GOOS_VAL" = "windows" ]; then EXE_EXT=.exe; else EXE_EXT=""; fi
+
 # 1. 前端：shell + 插件前端（npm workspaces）。
 #    插件前端 vite outDir 直写 internal/webassets/dist/apps/<type>（Type 映射在插件自己的配置里）；
 #    shell 产物自包含在 web/shell/dist，由下一步收集。
@@ -27,11 +31,11 @@ grep -E '^[^#]*exe=' plugins.lock | while read -r _path exe; do
 	exe=${exe#exe=}
 	name=$(basename "$exe"); name=${name%-plugin}
 	echo "building plugin exe: $name <- $exe"
-	go build -C "$exe" -o "../../bin/plugins/$name.exe" ./...
+	go build -C "$exe" -o "../../bin/plugins/$name$EXE_EXT" ./...
 done
 
 # 5. Go 双端（模式即二进制）
-go build -o bin/roomillo-server.exe ./cmd/server
+go build -o bin/roomillo-server$EXE_EXT ./cmd/server
 go build -tags desktop,production -ldflags "-H windowsgui" -o bin/roomillo-desktop.exe ./cmd/desktop
 
-echo "build ok: bin/roomillo-server.exe + bin/roomillo-desktop.exe"
+echo "build ok: bin/roomillo-server$EXE_EXT + bin/roomillo-desktop.exe"
