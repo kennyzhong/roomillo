@@ -2,8 +2,7 @@
 
 package goplugin
 
-import "os/exec"
-
-// assignChildToHostJob 非 Windows 占位：Unix 上 go-plugin/内核通常有
-// 父死亡绑定（Pdeathsig）可用，接入时设 cmd.SysProcAttr{Pdeathsig: SIGKILL}。
+// assignChildToHostJob 非 Windows 占位：Unix 孤儿防护已由 Pdeathsig 承担
+//（proc_attr_linux.go，宿主死亡时内核回收子进程）；本钩子保留给未来
+// cgroup/subreper 方案。
 func assignChildToHostJob(pid int) error { return nil }

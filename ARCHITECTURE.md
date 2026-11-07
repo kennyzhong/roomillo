@@ -12,7 +12,7 @@
 
 ```
 app/
-├── go.mod                          # module app（发行装配层；replace 指向 ./sdk ./runtime ./plugins/ui-template）
+├── go.mod                          # module roomillo（发行装配层；replace 指向 ./sdk ./runtime ./plugins/ui-template）
 ├── go.work.example / go.work       # 开发期 workspace（make work 重新收编 submodule）
 ├── Makefile  build.sh  README.md  ARCHITECTURE.md  MIGRATION-STATUS.md  .gitignore
 │
@@ -172,11 +172,13 @@ Subprocess 插件在 Recipe 中声明：`Subprocess: true` + `Handshake` + `NewR
 | 6 | Upstream = Provider 第三形态，internal/proxy 留位 | Local/Subprocess 覆盖不了"插件=别团队远端服务" | cloudillo proxy crate 仅管跨站信任 |
 | 7 | nginx = deploy/ 可选边缘 | PC 端无 nginx；cloudillo 内建 ACME（单二进制即边缘）被验证 | cloudillo-core/src/acme.rs |
 | 8 | Register Type 冲突 panic + registry-probe 构建期执行 | 多团队冲突必须构建期暴露（原静默忽略已被测试锁定为 fail-fast） | 用户流程需求 |
-| 9 | **goplugin 每 Room 独立子进程**（原 P0 已修复） | 原 subproc map 跨 Room 共享同一子进程 → 数据串房间，违反 NewPlugin 生命周期语义 | spi.go 契约注释；审计 P0 |
+| 9 | ~~goplugin 每 Room 独立子进程~~ **v3 反转（2026-11-07）：每插件类型一个共享子进程，多 Room 承载**（原 per-Room 是 P0 数据串房的权宜修复；正解 = 隔离来自 Room 模型：INIT.id=room id 绑定流、**每流一个 Handler 实例**（HandlerFactory 结构保证，跨房状态不可表达）、持久层 room 维度键）。进程生命周期 = refcount（首 Room 拉起 / 末 Room SHUTDOWN 优雅停机+超时 Kill 兜底）；崩溃按类型集体 rebind（代际号防重复 launch）；RemoteControl.Close 语义 = detach（断流+refcount--，插件 remote 层零改动）。P0 教训沉淀为结构防线（kit 强制），不再靠插件自觉 | 用户定调"每 Room 一子进程是严重偏离设计"；DEV-PLAN.md:88（Windows 孤儿 14 个）、DYNAMIC-PLUGINS-PLAN.md:427（规模）；协议层 plugin 字段共享预留 |
 | 10 | gate/room 规格测试内联桩配方 | 引擎 module 不得依赖 examples（internal 可见性与分层双向约束） | 分层纪律 |
 | 11 | e2e 冒烟先登录 + 走 127.0.0.1 | WS 升级前有鉴权（401）；Windows localhost 可能解析 [::1] 而服务器只绑 IPv4 | 迁移实测 |
 | 12 | web/ 收拢 + vite 产物直写/收集进 webassets | npm workspace glob 不可逃出根（plugins/*/frontend 钉死 npm 根在仓库根）；插件 dist 自包含 | npm workspaces 约束 |
 | 13 | 插件 API 面（§4.5）：POST /api/plugin/<type>/<id>，载荷 = 2 字节 type + protobuf 二进制透明转发，插件内部 router 按 type 分发；承载 = 单条 gRPC 常驻双向流复用（不新增通道）；与 Room 面（WS Envelope JSON）分工并存 | 用户定稿（2026-10-02）：非 Room 请求-应答（导入/导出/快照）不挤占 Room mailbox；主干须保持零插件感知；proto 归插件、前端生成 TS；新插件前端尽量 TS | cloudillo-reference/08 §7 已登记（对 3.12 JSON 封套的偏离）；首次落地 = diwan-reference/08 §3.10（D1/D1b） |
+| 14 | **子进程插件跨停服持久化 = 直写 rtdb（firebase 存储）同源 SQLite**（2026-11-05，slg_perf_catch 首例）：调度器状态/TPS 回填以 `root=RoomID` upsert 进 `rtdb.db` 的 `rtdb(root,path,val)` 表（env `RTDB_DB` 同契约），重启时进程内水合续跑。**为什么子进程直写而非经宿主 innerdb 引擎**：调度器在插件子进程，与宿主侧引擎实例之间无请求通道（SYNC_REQ 只能宿主→子进程发起），直写复用同一张表/写穿语义/隔离语义，PoC 期不动 SDK/gate/Recipe；若未来要通用化（插件↔宿主服务互相调用），需 Recipe.ExtraPlugins/ExtraFeatures + RemotePlugin.CallEnv/SetPushTap 三处扩展（2026-11-05 已设计未实施，见 slg_perf_catch 排障记录） | 用户定调"持久化用内部的内存 firebase"；innerdb sqlite.go 表形状/env 契约 |
+| 15 | **子进程插件生命周期契约（v3 随决策 #9 反转落地）**：进程级 `Lifecycle{Init(配置读/开资源)/Start(起 worker)/Stop(存档 flush/关资源)}`（sdk/dynamic，Serve 自动编排；`ROOMILLO_PLUGIN_CONFIG` env 注入配置路径）+ `SHUTDOWN` 帧（refcount 归零/卸载/宿主退出的优雅停机通道——go-plugin Kill 是强杀，这是 end 存档窗口的唯一路径）。存档哲学 = 写穿（D6）为准，Stop 只做 flush；**per-Room 存档窗口 = 流关闭时的 `RoomCloser.CloseRoom()`**（recv loop 内联，推送仍可用）。ProtocolVersion 2→3（INIT 带 room id + SHUTDOWN 帧 + 每流 Handler 实例），新旧混跑握手期响亮失配 | 用户定调 init/start/end 接口（配置读、开 DB、run goroutine / 存档、关 DB、退出）；go-plugin v1.8 无优雅主循环退出 |
 
 ## 6. 未决项（不阻塞结构）
 

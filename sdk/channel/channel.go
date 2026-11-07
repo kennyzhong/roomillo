@@ -32,6 +32,12 @@ const (
 	// payload = JSON {"members":[成员ID…],"env":{…Envelope JSON}}——
 	// 宿主解出后经 ctx.Notify 只投列出的成员；旧宿主遇未知帧型忽略（前向兼容）。
 	FrameNotify = "NOTIFY"
+
+	// v3（一进程多 Room 批次）：进程级优雅停机帧（宿主→插件，任意流上有效）。
+	// 插件收到后执行生命周期 Stop（全 Room 收尾/存档/关资源）随即退出进程；
+	// 宿主侧等待进程退出带超时，超时 Kill 兜底（go-plugin Kill 是强杀，
+	// 这是 end 存档窗口的唯一通道）。无 room 语义——进程级控制帧。
+	FrameShutdown = "SHUTDOWN"
 )
 
 // sendBuf 写泵队列深度。Room Actor 串行调用下在途 ≤1；D1b API 面并发后

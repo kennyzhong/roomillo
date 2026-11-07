@@ -4,7 +4,7 @@ syntax = "proto3";
 // 关键点：单条**常驻双向流**承载全部消息——避免高频小消息（yjs update）
 // 每条一次 unary 往返；gRPC 保证流内消息有序，兑现"广播顺序 = 插件应用顺序"。
 //
-// 并发契约（D1 定稿 2026-10-02）：
+// 并发契约（D1 定稿 2026-10-02；v3 一进程多 Room 扩展 2026-11-07）：
 //   有序（本流保证）+ 互斥（插件侧 recv loop 单消费者内联处理）⇒ 插件数据状态
 //   不需要 mutex。三条纪律：
 //   1) 插件 recv loop = 唯一状态访问者（read → apply → reply 内联）；
@@ -12,6 +12,10 @@ syntax = "proto3";
 //      再触状态——禁止旁路 goroutine 直接碰状态；
 //   3) 每流单写泵：grpc-go 禁止同流并发 SendMsg，宿主侧全部帧经写泵发出，
 //      插件侧帧只从 recv loop 发出。
+// v3 扩展：一个子进程承载多个 Room = **每流一个 recv loop、每流一个 Handler
+//   实例**（INIT.id = room id 绑定）——流即房间，跨流状态互不可见是结构保证
+//   （sdk/dynamic HandlerFactory 强制），不靠插件自觉。SHUTDOWN 是唯一跨 Room
+//   收尾点（进程级）。
 //
 // 传输层由 go-plugin 决定：Unix domain socket（Linux/macOS）或
 // Windows 命名管道——业务协议与传输无关，两端代码零平台分支。
@@ -31,11 +35,15 @@ message Frame {
   // 帧类型：INIT / SYNC_REQ / SYNC_RESP / UPDATE / BROADCAST / PING / PONG
   // D1b 落地：API_REQ / API_RESP（payload = [2字节 type][protobuf]，分发键在
   //   payload 前缀，插件内部 ApiRouter 按 type 分发——app/ARCHITECTURE.md §4.5）
+  // v3（一进程多 Room）落地：SHUTDOWN（进程级优雅停机，见 sdk/channel FrameShutdown）
   string type = 2;
   bytes payload = 3;   // 不透明二进制（如 yjs update），插件层解释
   uint32 req_id = 4;   // 请求/响应关联
   int32 err_code = 5;  // 与 types 的统一错误码同区间；
                        // API_RESP 专用约定：err_code = HTTP 状态码（0 = 200）
-  string id = 6;       // API_REQ 专用：文档 ID（24 位 base62，room id == doc id）
-  string identity = 7; // API_REQ 专用：主干服务端注入的身份（禁止客户端自报）
+  string id = 6;       // Room/文档 ID（24 位 base62，room id == doc id）。
+                       // v3 语义：INIT 帧携带 = 本流绑定的 Room id（流=房间，
+                       // 每流一个 Handler 实例=结构隔离）；id 为空串 = 控制流
+                       //（不建房间状态，只承载 SHUTDOWN）。API_REQ 沿用原语义。
+  string identity = 7; // SYNC_REQ/API_REQ：主干服务端注入的身份（禁止客户端自报）
 }

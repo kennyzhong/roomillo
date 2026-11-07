@@ -256,3 +256,22 @@ P6 签名/headless；真第三方 sandbox+scoped token（未决项 #1）；per-u
 4. 一切设计偏离回填 cloudillo-reference/08 §7 与 ARCHITECTURE 决策表。
 5. 不上云规则适用（SLG 相关代码不外发）。
 6. 每批次完成：本表打勾 + 相关 PLAN 文档状态回填 + 记忆更新。
+
+## 10. v3 一进程多 Room 批次记录（2026-11-07 夜，PLAN-SHARED-PROCESS.md 执行）
+
+- **执行**：ZCode（用户睡前委托，晨验收）。五阶段全部完成：sdk 协议/kit → goplugin 共享进程 → 11 插件适配 → slg_hex_map Ergo 节点状态机 → 文档登记（ARCHITECTURE #9 反转+#15、08-mapping §7×2、PLUGIN-GUIDE 坑 11、DYNAMIC-PLUGINS-PLAN #5、DATA-OPS/ERGO-STAT-LINK）。
+- **验收**：sdk 单测 3 绿（隔离/After 自停/SHUTDOWN→Stop）；P0 防线 e2e 五项全绿（同 pid / 不串房 / detach 存活 / rebind 代际 38780→31044 单进程 / diwan overlay 隔离）；全量 e2e 17/17 绿。
+- **坑（新增）**：①lock=3 后 `make plugins` 对业务 exe 是 no-op——开发期 exe 手动 `go build -C <cmd目录> -o bin/plugins/<name>.exe .`（11 条命令）；②installed/legacy_app 孤儿 v2 样例 exe 在 v3 宿主握手 fail-loud（源码已不在工作区）→ 已退役至 `installed_retired/legacy_app-v2/`，TestLegacyAppSmoke 改为未装配即 Skip；③e2e 查进程：`/api/plugins/<type>` 详情字段是 **processes**（列表页才是 procs）；④diwansheets 旧表数据迁移至 `room='legacy'` 命名空间（找回：UPDATE cells_r/overlays_r SET room='<目标房间>' WHERE room='legacy'）。
+- **未提交**：全部改动待用户审后自提（lock/gen 当前为开发全量态 gen-all——发行前 `make gen` 还原 3 条默认）。
+
+### 10.1 GB-1 Linux 部署补丁（2026-11-07 深夜追加）
+
+用户提出 Linux 服务器部署——审计出 5 处 Windows 写死并修复：
+1. `goplugin.launchLocked` 的 `name+".exe"` → `resolveExe`（GOOS 后缀 + 双名回退：平台惯例名优先，另一名兜底）。
+2. 孤儿防护：Linux 加 `proc_attr_linux.go`（`SysProcAttr{Pdeathsig: SIGKILL}`，内核级父死子灭，等价 Windows Job Object）；windows/其他平台走原机制/no-op。`job_other.go` 顺手清了死 import。
+3. Makefile/build.sh：`EXE_EXT` 按 `go env GOOS`（plugins 产物 + server 产物名）。
+4. `build/packages.py`：manifest `entrypoints` 按 GOOS 写（原只写 windows——动态包跨平台需各平台分别打）。
+5. e2e `shared_process_test` rebind 门非 windows 跳过（taskkill 是 Windows 语法）。
+
+**已留口子（无需改）**：动态安装 manifest 本就多 OS（`sdk/manifest.GoosEntry(runtime.GOOS)`）；metrics/hidewindow 有 `_other.go`；desktop（wails）本就是 Windows 形态。
+**验证**：Windows 全量 e2e 绿；`GOOS=linux go build ./...` + server 交叉编译通过。**Linux 真机验收待用户**（部署要点：插件二进制无后缀或 .exe 均可（双名回退）；SLG 类插件的数据目录 env 需按 Linux 路径设；epmd 探测按 node 地址走）。

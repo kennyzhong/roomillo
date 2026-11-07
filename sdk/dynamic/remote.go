@@ -34,14 +34,17 @@ func (p *Stub) GRPCClient(ctx context.Context, b *plugin.GRPCBroker, c *grpc.Cli
 }
 
 // RemotePlugin 是动态子进程插件的宿主侧 types.Plugin（含 types.APIHandler）：
-// 流会话 + INIT 握手在 Init 建立；推送帧（BROADCAST/UPDATE，payload=Envelope JSON）
-// 经 ctx.Broadcast 全员扇出；崩溃 rebind 后重开会话重握手。
+// 流会话 + INIT 握手在 Init 建立（INIT 带 Room id——v3 一进程多 Room，每 Room
+// 一条流）；推送帧（BROADCAST/UPDATE，payload=Envelope JSON）经 ctx.Broadcast
+// 全员扇出；崩溃 rebind 后重开会话重握手。Close = 断流 + ctl.Close（detach——
+// 共享进程 refcount--，不再杀进程）。
 type RemotePlugin struct {
-	name string
-	raw  any // Dispense 结果（泛化通道客户端）
-	sess *channel.Session
-	ctl  spi.RemoteControl
-	ctx  types.RoomContext
+	name   string
+	raw    any // Dispense 结果（泛化通道客户端，多 Room 共享同一子进程连接）
+	sess   *channel.Session
+	ctl    spi.RemoteControl
+	ctx    types.RoomContext
+	roomID string
 }
 
 // NewRemote 供 Recipe.NewRemote 装配（name = Type = PluginName）。
@@ -51,9 +54,10 @@ func NewRemote(raw any, ctl spi.RemoteControl, name string) types.Plugin {
 
 func (r *RemotePlugin) Name() string { return r.name }
 
-// Init 建立流会话并完成 INIT 握手（容器装配时调用一次）。
+// Init 建立流会话并完成 INIT 握手（容器装配时调用一次；每 Room 一个实例）。
 func (r *RemotePlugin) Init(ctx types.RoomContext) error {
 	r.ctx = ctx
+	r.roomID = ctx.RoomID()
 	s, err := r.open()
 	if err != nil {
 		return err
@@ -91,7 +95,7 @@ func (r *RemotePlugin) open() (*channel.Session, error) {
 			}
 		}
 	})
-	if _, err := s.Call(context.Background(), &pluginv1.Frame{Plugin: r.name, Type: channel.FrameInit}); err != nil {
+	if _, err := s.Call(context.Background(), &pluginv1.Frame{Plugin: r.name, Type: channel.FrameInit, Id: r.roomID}); err != nil {
 		s.Close()
 		return nil, fmt.Errorf("dynamic: INIT 握手失败: %w", err)
 	}
