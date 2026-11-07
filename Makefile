@@ -148,12 +148,14 @@ status_server:
 LINUX_GOARCH ?= amd64
 
 linux-dist:
-	@rm -rf $(BIN_DIR)/dist && mkdir -p $(BIN_DIR)/dist/plugins
-	GOOS=linux GOARCH=$(LINUX_GOARCH) $(GO) build -ldflags "-s -w" -o $(BIN_DIR)/dist/roomillo-server ./cmd/server
-	@grep -E '^[^#]*exe=' plugins.lock | while read -r _path exe; do 		exe=$${exe#exe=}; 		name=$$(basename $$exe); name=$${name%-plugin}; 		echo "linux plugin: $$name <- $$exe"; 		GOOS=linux GOARCH=$(LINUX_GOARCH) $(GO) build -C $$exe -ldflags "-s -w" -o "$(abspath $(BIN_DIR)/dist/plugins)/$$name" ./... ; 	done
-	@mkdir -p $(BIN_DIR)/dist/public
-	@cp deploy/Makefile.ops deploy/roomillo.service $(BIN_DIR)/dist/
-	@cp -r internal/webassets/dist/shell $(BIN_DIR)/dist/public/shell
-	@cp -r internal/webassets/dist/apps $(BIN_DIR)/dist/public/apps
-	@cd $(BIN_DIR)/dist && STAMP=$$(date +%Y%m%d) && tar -czf ../roomillo-linux-$(LINUX_GOARCH)-$$STAMP.tar.gz roomillo-server plugins public Makefile.ops roomillo.service && echo "打包完成: bin/roomillo-linux-$(LINUX_GOARCH)-$$STAMP.tar.gz"
+	@rm -rf $(BIN_DIR)/linux/roomillo-server $(BIN_DIR)/linux/plugins $(BIN_DIR)/linux/public
+	@rm -f $(BIN_DIR)/linux/roomillo-linux-*.tar.gz
+	@mkdir -p $(BIN_DIR)/linux/plugins $(BIN_DIR)/linux/public
+	GOOS=linux GOARCH=$(LINUX_GOARCH) $(GO) build -ldflags "-s -w" -o $(BIN_DIR)/linux/roomillo-server ./cmd/server
+	@grep -E '^[^#]*exe=' plugins.lock | while read -r _path exe; do 		exe=$${exe#exe=}; 		name=$$(basename $$exe); name=$${name%-plugin}; 		echo "linux plugin: $$name <- $$exe"; 		GOOS=linux GOARCH=$(LINUX_GOARCH) $(GO) build -C $$exe -ldflags "-s -w" -o "$(abspath $(BIN_DIR)/linux/plugins)/$$name" ./... ; 	done
+	@cp -r internal/webassets/dist/shell $(BIN_DIR)/linux/public/shell
+	@cp -r internal/webassets/dist/apps $(BIN_DIR)/linux/public/apps
+	@cp deploy/Makefile.ops deploy/roomillo.service $(BIN_DIR)/linux/
+	@cd $(BIN_DIR)/linux && STAMP=$$(date +%Y%m%d) && tar -czf roomillo-linux-$(LINUX_GOARCH)-$$STAMP.tar.gz roomillo-server plugins public Makefile.ops roomillo.service && echo "打包完成: bin/linux/roomillo-linux-$(LINUX_GOARCH)-$$STAMP.tar.gz"
+	@echo "（bin/linux/ 不在拷包监视范围，不会被 origin/ 收编）"
 	@echo "服务器侧: tar xzf <包> && chmod +x roomillo-server plugins/* && ./roomillo-server -addr :8090"
