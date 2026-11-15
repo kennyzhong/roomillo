@@ -105,6 +105,10 @@ func (g *Gate) serveWS(w http.ResponseWriter, r *http.Request) {
 		g.log.Warn("gate: ws 升级失败", "remote", r.RemoteAddr, "err", err)
 		return
 	}
+	// 帧读上限 4 MiB —— 对齐 cloudillo 准绳（04-websocket.md §2.4：单帧 4 MiB
+	// / 整消息 16 MiB，动机=容纳大型协作文档）。coder/websocket 缺省 32768
+	// 会掐断 blockyard 等插件的快照回写（state.put ~50KB）。
+	conn.SetReadLimit(4 << 20)
 	defer conn.Close(websocket.StatusNormalClosure, "")
 
 	// 首帧：选房

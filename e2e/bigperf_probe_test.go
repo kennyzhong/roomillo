@@ -62,15 +62,25 @@ func TestBigPerfProbe(t *testing.T) {
 				ServerId   int    `json:"serverId"`
 				Registered int    `json:"registered"`
 				Status     string `json:"status"`
+				Clients    int    `json:"clients"`
+				History    []int  `json:"history"`
 			} `json:"servers"`
-			States []struct {
+			States     []struct {
 				Name string `json:"name"`
 			} `json:"states"`
-			Players []json.RawMessage `json:"players"`
+			Players    []json.RawMessage `json:"players"`
+			RegBuckets []int             `json:"regBuckets"`
+			TpsBuckets []int             `json:"tpsBuckets"`
 		}
 		if json.Unmarshal(env.Payload, &snap) == nil {
-			fmt.Printf("  [bigperf] op=%s flags=%d rev=%d tickAt=%s servers=%d states=%d players=%d bytes=%d\n",
-				env.Op, env.Flags, snap.Rev, snap.TickAt, len(snap.Servers), len(snap.States), len(snap.Players), len(raw))
+			firstClients, firstHistory := -1, -1
+			if len(snap.Servers) > 0 {
+				firstClients = snap.Servers[0].Clients
+				firstHistory = len(snap.Servers[0].History)
+			}
+			fmt.Printf("  [bigperf] op=%s flags=%d rev=%d tickAt=%s servers=%d(states0.clients=%d,history=%d) states=%d players=%d regBuckets=%d tpsBuckets=%d bytes=%d\n",
+				env.Op, env.Flags, snap.Rev, snap.TickAt, len(snap.Servers), firstClients, firstHistory,
+				len(snap.States), len(snap.Players), len(snap.RegBuckets), len(snap.TpsBuckets), len(raw))
 			lastRev = float64(snap.Rev)
 			lastSizes = fmt.Sprintf("servers=%d players=%d", len(snap.Servers), len(snap.Players))
 		} else {

@@ -275,3 +275,13 @@ P6 签名/headless；真第三方 sandbox+scoped token（未决项 #1）；per-u
 
 **已留口子（无需改）**：动态安装 manifest 本就多 OS（`sdk/manifest.GoosEntry(runtime.GOOS)`）；metrics/hidewindow 有 `_other.go`；desktop（wails）本就是 Windows 形态。
 **验证**：Windows 全量 e2e 绿；`GOOS=linux go build ./...` + server 交叉编译通过。**Linux 真机验收待用户**（部署要点：插件二进制无后缀或 .exe 均可（双名回退）；SLG 类插件的数据目录 env 需按 Linux 路径设；epmd 探测按 node 地址走）。
+
+### 10.2 unity_demo：Unity 即前端单层插件模板（2026-11-08）
+
+sdk.unity（传输层 jslib 逐字移植自 MultiplayerDemo）的首个真实消费者批——**Unity WebGL 构建 + sdk.unity 直连 gate、join Room、ping 往返**：
+1. 形态定调（08 §7 2026-11-08 三条）：**Unity 即前端单层**——TS 页零 WS（只 shell 握手+loader），房间连接 = Unity jslib 唯一一条（每实例 1 条与 TS 插件等量）；拒绝"TS 桥 + Unity 双连接"混合形态。NeuralSnake 保持不动（仅证 WebGL 同文档直嵌可行）。
+2. sdk.unity +`ConnectWithUrlAndJoinAsync(wsUrl,room,type)`：宿主代铸凭证注入（server=cookie 同源自达 / desktop=?ticket=），Unity 侧零 HTTP 登录；登录版收敛同一私有核。
+3. 新仓 roomillo.plugin.unity_demo：backend=ping Room（30 行，v3）+ frontend=vanilla TS 最小页（无 Vue）+ unity/=Unity 工程（RoomilloNetClient 照 MultiplayerDemo 逻辑移植 + OnGUI HUD + UnityDemoBridge.jslib + 编辑器自举菜单 Roomillo/Setup——零手写 YAML）。
+4. **Tools~/ConsoleSmoke 原生冒烟 PASS**（无 Unity）：net8 console 直引 Runtime 源码，login→join→ping 对账真实 gate，登录版+直连版双入口（by:c2/c3 同房双成员平权顺带实证）；坑=忘调 Pump() 应答全饿死（主线程泵契约实证）。
+5. 装配：plugins.lock +1 → gen → unity_demo.exe/server 编译过；前端 vite build 落 webassets/dist/apps/unity_demo。
+**未完**：Unity WebGL 构建由用户手工跑（清单见插件仓 README §构建清单）→ 回拷产物 → server 重编 → shell 内 e2e（net:joined + ping 往返 + 双窗口）。**另**：22:55 起 8090 出现 ~2 分钟周期的自动重启 server（父进程即死的 roomillo-server.exe，来源不明，疑似用户侧看门狗）——验收时留意。
