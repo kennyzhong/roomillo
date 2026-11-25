@@ -31,4 +31,4 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 )
 
-replace roomillo/sdk => ../sdk
+replace roomillo/sdk => ../../roomillo-sdk

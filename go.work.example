@@ -1,5 +1,5 @@
 # 本文件是 go.work 的模板：复制为 go.work（或 make work 自动生成）。go.work 本身不提交。
-go 1.24
+go 1.26.0
 
 use (
 	.
@@ -8,11 +8,14 @@ use (
 	./examples/feed
 	./examples/files
 	./examples/gsmonitor
+	./examples/innerdb/backend
 	./examples/mapcollab
 	./examples/profile
-	./examples/realtime
 	./examples/sheets
 	./plugins/ui-template
 	./runtime
-	./sdk
 )
+
+# 开发期用本地 sdk 源码（覆盖 go.mod 里指向 GitHub 伪版本的 replace）；
+# sdk 独立仓检出在主干同级目录（../roomillo-sdk）。
+replace roomillo/sdk => ../roomillo-sdk

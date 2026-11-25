@@ -1,7 +1,7 @@
 // Package sheets 是表格数据插件——LWW（last-write-wins）单元格存储。
 // 数据规则属于插件：单元格按 (客户端时间戳, 客户端ID) 仲裁，后写者胜。
-// 运行位置由 Provider 决定：进程内（默认）或 go-plugin 子进程（进程隔离），
-// Feature 只依赖 Core 接口，不感知差异。
+// 数据模型（Cell/SheetStore/CellKey）与 LWW core 共用——进程内与子进程等价实现
+// 由同一份代码保证。
 package sheets
 
 import (

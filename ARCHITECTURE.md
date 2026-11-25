@@ -5,6 +5,7 @@
 > 沿用 cloudillo 已验证契约（roomillo.doc/cloudillo-reference）。
 > 偏离本结构 = 偏离决策记录 §5，必须在 08-mapping §7 登记。
 > 迁移执行记录：MIGRATION-STATUS.md（全部完成，双端 exe + 双冒烟验证通过）。
+> 子系统逻辑展开：doc/SUBSYSTEMS.md；插件作者入门：doc/PLUGIN-AUTHOR-GUIDE.md（2026-11-23）。
 
 ---
 
@@ -12,7 +13,7 @@
 
 ```
 app/
-├── go.mod                          # module roomillo（发行装配层；replace 指向 ./sdk ./runtime ./plugins/ui-template）
+├── go.mod                          # module roomillo（发行装配层；replace 指向 ../roomillo-sdk ./runtime ./plugins/ui-template）
 ├── go.work.example / go.work       # 开发期 workspace（make work 重新收编 submodule）
 ├── Makefile  build.sh  README.md  ARCHITECTURE.md  MIGRATION-STATUS.md  .gitignore
 │
@@ -28,19 +29,13 @@ app/
 │   ├── registry/gen_plugins.go     #   ★ 构建生成的 blank-import 清单（提交默认版=ui-template，保裸 build）
 │   └── rules/rules.go              #   规则引擎占位（= 子进程插件，绝不进 Actor 循环）
 │
-├── sdk/                            # ★ 契约库 = 独立 module（module roomillo/sdk；依赖 grpc+protobuf，见决策 #1 附注）
-│   ├── types/                      #   Envelope/Room/Subscriber/Plugin/Feature/Provider/RoomContext
-│   ├── spi/                        #   Recipe（含 Subprocess 契约）/Register/All/NewProvider/RemoteControl
-│   ├── proto/                      #   plugin.proto + pluginv1 生成物：子进程 gRPC bidi 协议（Phase D 已落地）
-│   └── channel/                    #   双向流两侧通用管道：宿主 Session（写泵+pending）与插件 Serve（recv loop=actor）
-│
-├── runtime/                        # ★ 引擎库 = 独立 module（module roomillo/runtime；deps: websocket/go-plugin + sdk）
+├── runtime/                        # ★ 引擎库 = 独立 module（module roomillo/runtime；deps: websocket/go-plugin + sdk【独立仓，见下】）
 │   ├── container/                  #   Room Actor + RoomManager + PluginServer + ContainerRoom（+可执行规格测试）
 │   ├── gate/                       #   WS 入口 + 升级前鉴权（+端到端规格测试，内联桩配方）
 │   ├── bootstrap/                  #   组装根：BuildHandler(log, static fs.FS, Options) —— 不感知 embed
 │   ├── core/                       #   WSMember 出站泵（慢消费者丢弃计数）
 │   ├── auth/                       #   会话认证（token 体系升级落点：cloudillo 03 文档）
-│   └── provider/                   #   local（spi 注册表工厂）/ goplugin（每 Room 独立子进程 + rebind）
+│   └── provider/                   #   local（spi 注册表工厂）/ goplugin（每类型共享子进程 + rebind，v3 多 Room，见决策 #9）
 │
 ├── plugins/ui-template/            # ★ 主干示范插件（进程内形态，自包含：backend+frontend+go.mod）
 ├── plugins.lock                    # 发行插件清单："<import 路径> [exe=<cmd 目录>]"（主干评审后提交）
@@ -61,6 +56,15 @@ app/
 └── node_modules/                   # gitignore（@roomillo/* 为 junction 链接）
 ```
 
+### sdk 独立仓（2026-11-23 提取，半迁移态）
+
+`app/sdk/` 已提取为**独立仓** `E:\Proj\vue3\roomillo\roomillo-sdk`（git，已 push
+`github.com/kennyzhong/roomillo-sdk` 的 `main` 分支）——契约库不再在 app 仓内。当前是**半迁移态**：
+
+- **module path 未改**：仍 `module roomillo/sdk`（待发布日改 `github.com/kennyzhong/roomillo-sdk` 并打 tag）；
+- **消费方全部经 replace 指向外部仓**：app 根 `../roomillo-sdk`、runtime `../../roomillo-sdk`、examples/ui-template `../../../roomillo-sdk`、23 插件仓各自 `../../roomillo-sdk`（diwansheets 仓根 `../roomillo-sdk`）；
+- 包结构不变：`types / spi / proto / channel / dynamic / manifest / cmd/pluginpack`。
+
 ### embed 产物布局（internal/webassets/dist/，内容 gitignore + .gitkeep 占位）
 
 ```
@@ -80,9 +84,9 @@ dist/
         └── trunk require
 ```
 
-- 发布：主干 go.mod `require` sdk/runtime/插件 的 tag；`replace` 仅指向仓内子目录（sdk/runtime/ui-template）。
+- 发布：主干 go.mod `require` sdk/runtime/插件 的 tag；`replace` 指向 sdk（外部仓 `../roomillo-sdk`）与 runtime/ui-template（仓内）。
 - 开发：`make work` 生成 go.work（`go work use -r ./plugins`），本地联调免 require。
-- sdk 毕业：接口冻结后把 `sdk/` 推成独立 git 仓库、改 module 路径、删 replace——机械操作。
+- sdk 毕业（半迁移，2026-11-23）：`sdk/` 已提取独立仓 `../roomillo-sdk`、push `github.com/kennyzhong/roomillo-sdk@main`，但 **module path 未改、未 tag**。发布日一次机械操作：改 module path → 全生态 import 改写 → 打 tag → 23 仓删 replace 换 require。
 - 插件完全脱离主干：插件仓 require sdk@tag（+runtime@tag 跑 10 行 devhost main）即可 `go run`。
 
 ## 3. 产物与部署矩阵
@@ -128,6 +132,27 @@ clone 主干 → git submodule add <插件仓> plugins/<name>/ → make work
 Subprocess 插件在 Recipe 中声明：`Subprocess: true` + `Handshake` + `NewRPCStub` + `NewRemote(raw, ctl RemoteControl)`——
 远程包装与崩溃 rebind 归插件包（只有它知道自己的数据接口），宿主对具体插件零感知。
 **操作手册**：添加/装配插件的步骤、集成链路与实测坑见 `PLUGIN-GUIDE.md`（入口可见性由装配决定）。
+
+## 4.6 插件发行形态（2026-11-23 用户拍板）
+
+一个插件作者**发行自己的插件**，两条路，分端：
+
+| 端 | 发行形态 | 落实到动作 |
+|---|---|---|
+| **PC（desktop）** | **zip 动态安装** | 插件作者用 `pluginpack` 产 zip（exe + www + 自动 plugin.json）→ 部署者丢 `origin/` 拷包即装 / 管理页上传。**不碰 app 主干** |
+| **server** | **编译集成（性能）** | 但**插件集由使用者掌控**——使用者自己决定哪几个插件编进 server 二进制，不被 app 主干预设的固定集锁死 |
+
+**server 编译集成的两条掌控路径**：
+
+1. **app 主干自用**：`plugins.lock` 加一行 `import 路径 [exe=...]` → `make gen && make plugins && make server`——这是
+   *app 仓库本身*发行时的便利层（genregistry 生成 blank-import 清单），不是给外部使用者的通用接口。
+2. **使用者自定义（通用形态）**：使用方自己写一个 `main.go`，blank import 自己想编进的插件
+   （`import 即注册`），装配 `boot.Handler(opts)` / `runtime/bootstrap.BuildHandler`——**装配掌控权就在这个
+   main 的一列 import 里**。这条依赖 sdk/runtime/boot 发布（module tag），是"掌控留给使用者"的终态；
+   现阶段使用方仍可 clone 主干改 plugins.lock 达到同样效果。
+
+**边界**：动态安装插件**仍必须 Subprocess**（Go Windows 无运行时加载，D1 约束）——zip 装的是子进程 exe；
+编译集成（server）不受此约束，可 Local（进程内，高性能）也可 Subprocess。
 
 ## 4.5 插件 API 面（非 Room 请求-应答，proto 二进制直通；2026-10-02 用户定稿）
 
@@ -179,6 +204,7 @@ Subprocess 插件在 Recipe 中声明：`Subprocess: true` + `Handshake` + `NewR
 | 13 | 插件 API 面（§4.5）：POST /api/plugin/<type>/<id>，载荷 = 2 字节 type + protobuf 二进制透明转发，插件内部 router 按 type 分发；承载 = 单条 gRPC 常驻双向流复用（不新增通道）；与 Room 面（WS Envelope JSON）分工并存 | 用户定稿（2026-10-02）：非 Room 请求-应答（导入/导出/快照）不挤占 Room mailbox；主干须保持零插件感知；proto 归插件、前端生成 TS；新插件前端尽量 TS | cloudillo-reference/08 §7 已登记（对 3.12 JSON 封套的偏离）；首次落地 = diwan-reference/08 §3.10（D1/D1b） |
 | 14 | **子进程插件跨停服持久化 = 直写 rtdb（firebase 存储）同源 SQLite**（2026-11-05，slg_perf_catch 首例）：调度器状态/TPS 回填以 `root=RoomID` upsert 进 `rtdb.db` 的 `rtdb(root,path,val)` 表（env `RTDB_DB` 同契约），重启时进程内水合续跑。**为什么子进程直写而非经宿主 innerdb 引擎**：调度器在插件子进程，与宿主侧引擎实例之间无请求通道（SYNC_REQ 只能宿主→子进程发起），直写复用同一张表/写穿语义/隔离语义，PoC 期不动 SDK/gate/Recipe；若未来要通用化（插件↔宿主服务互相调用），需 Recipe.ExtraPlugins/ExtraFeatures + RemotePlugin.CallEnv/SetPushTap 三处扩展（2026-11-05 已设计未实施，见 slg_perf_catch 排障记录） | 用户定调"持久化用内部的内存 firebase"；innerdb sqlite.go 表形状/env 契约 |
 | 15 | **子进程插件生命周期契约（v3 随决策 #9 反转落地）**：进程级 `Lifecycle{Init(配置读/开资源)/Start(起 worker)/Stop(存档 flush/关资源)}`（sdk/dynamic，Serve 自动编排；`ROOMILLO_PLUGIN_CONFIG` env 注入配置路径）+ `SHUTDOWN` 帧（refcount 归零/卸载/宿主退出的优雅停机通道——go-plugin Kill 是强杀，这是 end 存档窗口的唯一路径）。存档哲学 = 写穿（D6）为准，Stop 只做 flush；**per-Room 存档窗口 = 流关闭时的 `RoomCloser.CloseRoom()`**（recv loop 内联，推送仍可用）。ProtocolVersion 2→3（INIT 带 room id + SHUTDOWN 帧 + 每流 Handler 实例），新旧混跑握手期响亮失配 | 用户定调 init/start/end 接口（配置读、开 DB、run goroutine / 存档、关 DB、退出）；go-plugin v1.8 无优雅主循环退出 |
+| 16 | **插件发行形态分端（2026-11-23 用户拍板）**：PC（desktop）= zip 动态安装（pluginpack 产 zip → origin/ 拷包即装，插件作者零主干依赖）；server = 编译集成（性能）但**插件集掌控留给使用者**（使用方自己 main blank-import 想编的插件 = 装配掌控权，`plugins.lock` 仅 app 主干自用的便利层，非通用接口）。**动态安装插件仍必须 Subprocess**（D1：Go Windows 无运行时加载）；编译集成不受限（可 Local 也可 Subprocess） | 用户定调"pc 端 zip 安装、server 编译在一起、掌控留给使用者"；§4.6 展开 |
 
 ## 6. 未决项（不阻塞结构）
 

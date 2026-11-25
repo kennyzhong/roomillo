@@ -2,8 +2,6 @@ package sheets
 
 import (
 	"sort"
-
-	"roomillo/sdk/types"
 )
 
 // Core 是 sheets 数据面的能力接口。Feature 只依赖它——进程内实现与
@@ -74,38 +72,7 @@ func (c *core) GetRegion(book string, sheet, r0, c0, r1, c1 int) (map[string]Cel
 	return out, nil
 }
 
-// Plugin 是 types.Plugin 的进程内包装（Local Provider 用）。
-type Plugin struct {
-	core *core
-}
-
-func New(store SheetStore) *Plugin { return &Plugin{core: newCore(store)} }
-
-func (p *Plugin) Name() string { return "sheets" }
-
-func (p *Plugin) Init(_ types.RoomContext) error { return nil }
-
-func (p *Plugin) Close() error { return nil }
-
-// Core 暴露数据面（Feature 经接口使用）。
-func (p *Plugin) Core() Core { return p.core }
-
 // 编译期保证。
 var (
 	_ Core = (*core)(nil)
 )
-
-// NewCoreDefault 供子进程入口使用：内存存储的默认 Core。
-func NewCoreDefault() Core { return newCore(NewMemoryStore()) }
-
-// SetCell/GetRegion 直接转发 Core——进程内 Plugin 本身也满足 Core 接口，
-// Feature 的断言对两种形态统一成立。
-func (p *Plugin) SetCell(book, key string, cell Cell) (bool, error) {
-	return p.core.SetCell(book, key, cell)
-}
-
-func (p *Plugin) GetRegion(book string, sheet, r0, c0, r1, c1 int) (map[string]Cell, error) {
-	return p.core.GetRegion(book, sheet, r0, c0, r1, c1)
-}
-
-var _ Core = (*Plugin)(nil)

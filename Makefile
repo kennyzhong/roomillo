@@ -47,6 +47,23 @@ frontend:
 	mkdir -p internal/webassets/dist/shell
 	cp -r web/shell/dist/. internal/webassets/dist/shell/
 
+# Build ALL frontends (2026-11-18): shell + app/plugins/* + independent repos ../roomillo.plugin.*
+# (each plugin frontend runs `npm run build` writing into webassets; failures are skipped
+# with a summary at the end and non-zero exit). Note: needs each frontend/node_modules installed.
+frontend-all:
+	npm run build
+	rm -rf internal/webassets/dist/shell
+	mkdir -p internal/webassets/dist/shell
+	cp -r web/shell/dist/. internal/webassets/dist/shell/
+	@fail=0; \
+	for d in $$(ls -d plugins/* ../roomillo.plugin.* 2>/dev/null); do \
+		if [ -f "$$d/frontend/package.json" ] && grep -q '"build"' "$$d/frontend/package.json"; then \
+			echo "==> $$d/frontend"; \
+			( cd "$$d/frontend" && npm run build ) || { echo "!! $$d build FAILED (skipped)"; fail=1; }; \
+		fi; \
+	done; \
+	if [ $$fail -ne 0 ]; then echo "### frontend-all: some plugin builds failed (see !! lines above)"; exit 1; fi
+
 gen:
 	$(GO) run ./cmd/genregistry $(if $(PLUGINS),-plugins $(PLUGINS),)
 

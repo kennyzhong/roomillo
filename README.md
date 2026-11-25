@@ -10,7 +10,7 @@ cloudillo 已验证语义参考：`../roomillo.doc/cloudillo-reference/`。
 |---|---|---|---|
 | **sdk** | `roomillo/sdk` | 契约：Envelope/Room/Plugin/Feature/Provider、Recipe 注册表、子进程协议。零依赖，tag = 契约版本 | 所有人 |
 | **runtime** | `roomillo/runtime` | 宿主引擎：container(Room Actor)/gate/core/auth/provider/bootstrap。插件团队 devhost 可依赖 | 主干、插件 dev |
-| **trunk**（本仓主体） | `app` | 发行装配：cmd/*、registry、webassets、pluginbundle | 终端用户 |
+| **trunk**（本仓主体） | `roomillo` | 发行装配：cmd/*、registry、webassets、pluginbundle | 终端用户 |
 
 ```
 sdk ◄── runtime ◄── trunk(cmd/*)
@@ -33,7 +33,7 @@ app/
 │   ├── pluginbundle/               #   desktop 专用：插件 exe 内嵌与首启释放
 │   └── rules/                      #   规则引擎占位（= 子进程插件，不做 core 旁路）
 ├── runtime/                        # ★ 引擎库（container/gate/core/auth/provider/bootstrap）
-├── sdk/                            # ★ 契约库（types/spi/proto）
+│                                   #   （sdk 已提取为独立仓 ../roomillo-sdk，module path 未改）
 ├── plugins/ui-template/            # ★ 主干示范插件（进程内形态；backend+frontend+go.mod 自包含）
 ├── examples/                       # 参考插件（doc/realtime/mapcollab/gsmonitor/feed/files/profile/auth/sheets）
 │   └── sheets/                     #   Subprocess 形态完整模板（含自己的 cmd/sheets-plugin main）

@@ -11,11 +11,13 @@ data/
 go.work
 go.work.sum
 dist/
-/rtdb.db
 installed/
 staging/
-sdk/cmd/pluginpack/
-diwansheets.db
+installed_retired/
+*.db
+*.exe
+erl_crash.dump
+folk-out.txt
 
 # sqlite 伴生文件
 *.db-shm

@@ -37,9 +37,15 @@ plugins.lock（或 -plugins 参数）
 
 ## 3. 子进程插件最小文件集（以 roomillo.plugin.diwansheets 为实例）
 
+> ⚠ 本节以 diwansheets 为例展示**历史自研 go-plugin 通道**（每仓 200-320 行 `rpc.go` 重复样板，
+> 握手 cookie 与 sdk/dynamic 分叉）。**该通道已于 2026-11-23 统一迁移到 sdk/dynamic 通用件**
+> （sheets / diwansheets / examples/sheets 三仓全迁），标准做法 = `dynamic.NewServerFactory` +
+> `HandlerFactory` + `Lifecycle` + `Serve`。**新写插件照 [PLUGIN-AUTHOR-GUIDE.md §3](PLUGIN-AUTHOR-GUIDE.md) 的
+> dynamic 模板**；本节保留作自研通道的历史参考与排障对照。
+
 ```
 <插件仓>/
-├── go.mod                        # module roomillo/plugin/<name>；独立仓需 replace roomillo/sdk => ../app/sdk
+├── go.mod                        # module roomillo/plugin/<name>；独立仓需 replace roomillo/sdk => ../../roomillo-sdk
 ├── proto/<name>.proto            # 插件自有消息（proto 归插件，宿主零感知）；Op/Resp 用 oneof 分发
 ├── <name>/
 │   ├── core.go                   # 数据逻辑唯一实现 + Core 接口 + 进程内 Plugin 包装
