@@ -8,8 +8,8 @@ import (
 	"fmt"
 
 	"roomillo/examples/doc/ydoc"
-	"roomillo/sdk/spi"
-	"roomillo/sdk/types"
+	"github.com/kennyzhong/roomillo-sdk/spi"
+	"github.com/kennyzhong/roomillo-sdk/types"
 )
 
 // FeatureName 是客户端信封里的路由地址（Envelope.Feature）。

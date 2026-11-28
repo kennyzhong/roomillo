@@ -18,4 +18,4 @@ use (
 
 # 开发期用本地 sdk 源码（覆盖 go.mod 里指向 GitHub 伪版本的 replace）；
 # sdk 独立仓检出在主干同级目录（../roomillo-sdk）。
-replace roomillo/sdk => ../roomillo-sdk
+replace github.com/kennyzhong/roomillo-sdk => ../roomillo-sdk

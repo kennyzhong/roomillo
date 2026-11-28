@@ -10,7 +10,7 @@ import (
 	"errors"
 	"sync"
 
-	"roomillo/sdk/types"
+	"github.com/kennyzhong/roomillo-sdk/types"
 )
 
 var ErrUnknownToken = errors.New("auth: unknown token")

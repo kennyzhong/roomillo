@@ -9,7 +9,7 @@ import (
 	"os"
 
 	_ "roomillo/internal/registry"
-	"roomillo/sdk/spi"
+	"github.com/kennyzhong/roomillo-sdk/spi"
 )
 
 func main() {

@@ -8,7 +8,7 @@ cloudillo 已验证语义参考：`../roomillo.doc/cloudillo-reference/`。
 
 | 库 | module | 职责 | 谁依赖 |
 |---|---|---|---|
-| **sdk** | `roomillo/sdk` | 契约：Envelope/Room/Plugin/Feature/Provider、Recipe 注册表、子进程协议。零依赖，tag = 契约版本 | 所有人 |
+| **sdk** | `github.com/kennyzhong/roomillo-sdk` | 契约：Envelope/Room/Plugin/Feature/Provider、Recipe 注册表、子进程协议。零依赖，tag = 契约版本（独立仓，分支伪版本引用） | 所有人 |
 | **runtime** | `roomillo/runtime` | 宿主引擎：container(Room Actor)/gate/core/auth/provider/bootstrap。插件团队 devhost 可依赖 | 主干、插件 dev |
 | **trunk**（本仓主体） | `roomillo` | 发行装配：cmd/*、registry、webassets、pluginbundle | 终端用户 |
 
@@ -59,7 +59,7 @@ make clean      # 清理 bin/ build/
 ## 插件团队流程（不 clone 主干也能开发）
 
 1. 插件仓库 = 自包含 module：`backend/`（Plugin+Feature，`init()` 里 `sdk/spi.Register`）
-   + `frontend/`（Vue3，import `@roomillo/shell-client`）+ `go.mod`（require `roomillo/sdk@tag`）。
+   + `frontend/`（Vue3，import `@roomillo/shell-client`）+ `go.mod`（require `github.com/kennyzhong/roomillo-sdk@版本`）。
    Subprocess 形态另含 `cmd/<name>-plugin/main.go` 与 `Recipe.Subprocess/Handshake/NewRPCStub/NewRemote`。
 2. 本地测试：require `roomillo/runtime@tag`，仓库里放 10 行 devhost main（bootstrap.BuildHandler）——
    不需要主干。或者：clone 主干 + `git submodule add` 到 `plugins/<name>/` + `make work` +

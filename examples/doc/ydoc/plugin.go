@@ -8,7 +8,7 @@
 package ydoc
 
 import (
-	"roomillo/sdk/types"
+	"github.com/kennyzhong/roomillo-sdk/types"
 )
 
 type docState struct {

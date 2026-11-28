@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"roomillo/sdk/spi"
-	"roomillo/sdk/types"
+	"github.com/kennyzhong/roomillo-sdk/spi"
+	"github.com/kennyzhong/roomillo-sdk/types"
 )
 
 // PluginConfig 声明一个插件及其参数（参数 PoC 未用，保留形状）。

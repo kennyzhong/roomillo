@@ -9,8 +9,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"roomillo/sdk/dynamic"
-	"roomillo/sdk/types"
+	"github.com/kennyzhong/roomillo-sdk/dynamic"
+	"github.com/kennyzhong/roomillo-sdk/types"
 )
 
 // 注册契约常量（feature 包 init 注册时引用）。

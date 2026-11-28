@@ -30,10 +30,10 @@ import (
 
 	"github.com/nwaples/rardecode/v2"
 
-	"roomillo/sdk/dynamic"
-	"roomillo/sdk/manifest"
-	"roomillo/sdk/spi"
-	"roomillo/sdk/types"
+	"github.com/kennyzhong/roomillo-sdk/dynamic"
+	"github.com/kennyzhong/roomillo-sdk/manifest"
+	"github.com/kennyzhong/roomillo-sdk/spi"
+	"github.com/kennyzhong/roomillo-sdk/types"
 )
 
 var typeRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)

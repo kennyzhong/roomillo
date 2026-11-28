@@ -8,8 +8,8 @@ import (
 	"fmt"
 
 	"roomillo/examples/files/blob"
-	"roomillo/sdk/spi"
-	"roomillo/sdk/types"
+	"github.com/kennyzhong/roomillo-sdk/spi"
+	"github.com/kennyzhong/roomillo-sdk/types"
 )
 
 const FeatureName = "files"

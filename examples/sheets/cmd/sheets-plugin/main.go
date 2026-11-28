@@ -6,7 +6,7 @@ package main
 
 import (
 	"roomillo/examples/sheets/sheets"
-	"roomillo/sdk/dynamic"
+	"github.com/kennyzhong/roomillo-sdk/dynamic"
 )
 
 func main() {

@@ -31,8 +31,8 @@ import (
 	"roomillo/runtime/plugininstall"
 	"roomillo/runtime/provider/goplugin"
 	"roomillo/runtime/proxy"
-	"roomillo/sdk/spi"
-	"roomillo/sdk/types"
+	"github.com/kennyzhong/roomillo-sdk/spi"
+	"github.com/kennyzhong/roomillo-sdk/types"
 )
 
 // Options 是组装参数。

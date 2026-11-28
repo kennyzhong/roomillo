@@ -2,7 +2,7 @@ module roomillo/examples/sheets
 
 go 1.26.0
 
-require roomillo/sdk v0.0.0
+require github.com/kennyzhong/roomillo-sdk v0.0.0-20261126103909-e739a53ee428
 
 require (
 	github.com/fatih/color v1.13.0 // indirect
@@ -21,5 +21,3 @@ require (
 	google.golang.org/grpc v1.84.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
-
-replace roomillo/sdk => ../../../roomillo-sdk

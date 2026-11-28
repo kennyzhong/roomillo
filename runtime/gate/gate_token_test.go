@@ -15,8 +15,8 @@ import (
 	"roomillo/runtime/auth"
 	"roomillo/runtime/container"
 	"roomillo/runtime/gate"
-	"roomillo/sdk/spi"
-	"roomillo/sdk/types"
+	"github.com/kennyzhong/roomillo-sdk/spi"
+	"github.com/kennyzhong/roomillo-sdk/types"
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"

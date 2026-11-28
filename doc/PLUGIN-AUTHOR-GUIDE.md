@@ -25,8 +25,8 @@ Local 形态最简单：插件和 Room 同进程，普通函数调用。适合�
 package myapp
 
 import (
-    "roomillo/sdk/spi"
-    "roomillo/sdk/types"
+    "github.com/kennyzhong/roomillo-sdk/spi"
+    "github.com/kennyzhong/roomillo-sdk/types"
 )
 
 // Plugin 持有数据 + 定义合法写。状态只在这被改。
@@ -123,9 +123,9 @@ Subprocess 插件跑在独立子进程，经单条 gRPC 双向流与宿主通信
 package myapp
 
 import (
-    "roomillo/sdk/dynamic"
-    "roomillo/sdk/spi"
-    "roomillo/sdk/types"
+    "github.com/kennyzhong/roomillo-sdk/dynamic"
+    "github.com/kennyzhong/roomillo-sdk/spi"
+    "github.com/kennyzhong/roomillo-sdk/types"
 )
 
 // Handler 每房间一个实例（本房状态的唯一访问者，无需 mutex）
@@ -171,7 +171,7 @@ func init() {
 package main
 
 import (
-    "roomillo/sdk/dynamic"
+    "github.com/kennyzhong/roomillo-sdk/dynamic"
     myapp "roomillo/plugin/myapp" // 你的包路径
 )
 
@@ -269,9 +269,9 @@ Room 面适合广播/串行写；一次性请求-应答（导入/导出/快照/�
 
 ## 9. 独立开发（不 clone 主干）
 
-当前状态（2026-11-23）：
-- **后端独立编译**已成立：插件仓 `require roomillo/sdk` + `replace roomillo/sdk => ../../roomillo-sdk`（sdk 已提取到独立仓）。
+当前状态（2026-11-26）：
+- **后端独立编译**已成立：插件仓 `require github.com/kennyzhong/roomillo-sdk v0.0.0-<pseudo>`（module path 已迁移，分支伪版本引用）；开发期本地联调可用 `go.work` 加 `replace github.com/kennyzhong/roomillo-sdk => ../roomillo-sdk` 指向源码。
 - **前端独立起步**：内联握手（§4）+ 自己 vite，不需要任何 npm 包。
 - **standalone 单飞 devhost**（`boot.Handler` + 插件自带 www）待 boot tag 发布后可用，当前后置。
 
-三档起步依赖：写码编译 → `require sdk`；standalone 调试 → `require sdk + boot`；前端 → 零 npm 包。详见 `doc/SUBSYSTEMS.md` 与 `ARCHITECTURE.md §4`。
+三档起步依赖：写码编译 → `require github.com/kennyzhong/roomillo-sdk`；standalone 调试 → `require sdk + boot`；前端 → 零 npm 包。详见 `doc/SUBSYSTEMS.md` 与 `ARCHITECTURE.md §4`。

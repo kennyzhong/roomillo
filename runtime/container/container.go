@@ -4,7 +4,7 @@ import (
 	"context"
 	"log/slog"
 
-	"roomillo/sdk/types"
+	"github.com/kennyzhong/roomillo-sdk/types"
 )
 
 // ContainerRoom 组合 RoomManager 与 PluginServer（设计文档第 2 章："两者对等"），

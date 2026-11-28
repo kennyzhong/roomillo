@@ -56,13 +56,14 @@ app/
 └── node_modules/                   # gitignore（@roomillo/* 为 junction 链接）
 ```
 
-### sdk 独立仓（2026-11-23 提取，半迁移态）
+### sdk 独立仓（2026-11-23 提取；2026-11-26 module path 迁移完成）
 
 `app/sdk/` 已提取为**独立仓** `E:\Proj\vue3\roomillo\roomillo-sdk`（git，已 push
-`github.com/kennyzhong/roomillo-sdk` 的 `main` 分支）——契约库不再在 app 仓内。当前是**半迁移态**：
+`github.com/kennyzhong/roomillo-sdk` 的 `main` 分支）——契约库不再在 app 仓内。
 
-- **module path 未改**：仍 `module roomillo/sdk`（待发布日改 `github.com/kennyzhong/roomillo-sdk` 并打 tag）；
-- **消费方全部经 replace 指向外部仓**：app 根 `../roomillo-sdk`、runtime `../../roomillo-sdk`、examples/ui-template `../../../roomillo-sdk`、23 插件仓各自 `../../roomillo-sdk`（diwansheets 仓根 `../roomillo-sdk`）；
+- **module path 已迁移**：`module github.com/kennyzhong/roomillo-sdk`（2026-11-26 全生态 import 改写完成：sdk 内部 7 文件 + 主干 37 文件 + 23 插件仓）；
+- **消费方 require 真路径**：app/runtime/examples/插件仓一律 `require github.com/kennyzhong/roomillo-sdk v0.0.0-<pseudo>`（**分支引用伪版本**，未打 tag；成熟后 tag 升级为真版本）；
+- 开发期用 `go.work` 的 `replace github.com/kennyzhong/roomillo-sdk => ../roomillo-sdk` 指向本地源码；
 - 包结构不变：`types / spi / proto / channel / dynamic / manifest / cmd/pluginpack`。
 
 ### embed 产物布局（internal/webassets/dist/，内容 gitignore + .gitkeep 占位）
@@ -76,7 +77,7 @@ dist/
 ## 2. 模块依赖图（发布构建无环）
 
 ```
-        ┌──── sdk (module roomillo/sdk) ◄─────────────┐
+        ┌──── sdk (module github.com/kennyzhong/roomillo-sdk) ◄─────────────┐
         │               ▲                          │
         ▼               │                          │
    runtime ◄── trunk ┘   plugins/*/backend      examples/*   插件团队 devhost
@@ -124,7 +125,7 @@ clone 主干 → git submodule add <插件仓> plugins/<name>/ → make work
 
 **路线 B（完全脱离主干）**
 ```
-插件仓 require roomillo/sdk@tag（+ roomillo/runtime@tag 仅 dev）
+插件仓 require github.com/kennyzhong/roomillo-sdk@版本（+ roomillo/runtime@tag 仅 dev）
 仓库内放 10 行 devhost/main.go：bootstrap.BuildHandler + 自己的注册
 → go run ./devhost 得到挂着自己插件的 WS 宿主
 ```

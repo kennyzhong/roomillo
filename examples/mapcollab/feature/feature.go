@@ -7,8 +7,8 @@ import (
 	"fmt"
 
 	"roomillo/examples/mapcollab/gsmap"
-	"roomillo/sdk/spi"
-	"roomillo/sdk/types"
+	"github.com/kennyzhong/roomillo-sdk/spi"
+	"github.com/kennyzhong/roomillo-sdk/types"
 )
 
 const FeatureName = "map"

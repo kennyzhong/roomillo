@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"roomillo/sdk/types"
+	"github.com/kennyzhong/roomillo-sdk/types"
 )
 
 var ErrMailboxFull = errors.New("mailbox full")

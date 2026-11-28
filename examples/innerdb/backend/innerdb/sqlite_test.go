@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"roomillo/plugin/exampleinnerdb/innerdb"
-	"roomillo/sdk/types"
+	"github.com/kennyzhong/roomillo-sdk/types"
 )
 
 func mustSQLite(t *testing.T, path string) *innerdb.SQLiteStore {

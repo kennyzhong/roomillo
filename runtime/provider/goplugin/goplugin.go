@@ -22,11 +22,11 @@ import (
 	"time"
 
 	"roomillo/runtime/console"
-	"roomillo/sdk/channel"
-	"roomillo/sdk/spi"
-	"roomillo/sdk/types"
+	"github.com/kennyzhong/roomillo-sdk/channel"
+	"github.com/kennyzhong/roomillo-sdk/spi"
+	"github.com/kennyzhong/roomillo-sdk/types"
 
-	pluginv1 "roomillo/sdk/proto"
+	pluginv1 "github.com/kennyzhong/roomillo-sdk/proto"
 
 	hclog "github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-plugin"

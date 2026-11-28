@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"sort"
 
-	"roomillo/sdk/types"
+	"github.com/kennyzhong/roomillo-sdk/types"
 )
 
 // MapStore 是 gsmap 的持久化接口（接口归使用方，与 ydoc.CrdtAdapter 同思路）。

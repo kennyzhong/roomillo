@@ -58,11 +58,11 @@ require (
 )
 
 require (
+	github.com/kennyzhong/roomillo-sdk v0.0.0-20261126103909-e739a53ee428
 	github.com/reearth/ygo v1.55.0
 	roomillo/plugin/exampleinnerdb v0.0.0
 	roomillo/plugins/ui-template v0.0.0
 	roomillo/runtime v0.0.0
-	roomillo/sdk v0.0.0
 )
 
 replace roomillo/plugin/exampleinnerdb => ./examples/innerdb/backend
@@ -70,5 +70,3 @@ replace roomillo/plugin/exampleinnerdb => ./examples/innerdb/backend
 replace roomillo/plugins/ui-template => ./plugins/ui-template
 
 replace roomillo/runtime => ./runtime
-
-replace roomillo/sdk => github.com/kennyzhong/roomillo-sdk v0.0.0-20261123042027-2718007b5068

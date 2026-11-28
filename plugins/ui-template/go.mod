@@ -2,6 +2,4 @@ module roomillo/plugins/ui-template
 
 go 1.25.0
 
-require roomillo/sdk v0.0.0
-
-replace roomillo/sdk => ../../../roomillo-sdk
+require github.com/kennyzhong/roomillo-sdk v0.0.0-20261126103909-e739a53ee428

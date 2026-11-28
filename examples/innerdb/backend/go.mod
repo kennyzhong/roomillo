@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	modernc.org/sqlite v1.60.1
-	roomillo/sdk v0.0.0
+	github.com/kennyzhong/roomillo-sdk v0.0.0-20261126103909-e739a53ee428
 )
 
 require (
@@ -18,5 +18,3 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
 )
-
-replace roomillo/sdk => github.com/kennyzhong/roomillo-sdk v0.0.0-20261123042027-2718007b5068

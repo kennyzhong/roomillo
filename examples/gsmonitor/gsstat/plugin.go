@@ -5,7 +5,7 @@ package gsstat
 import (
 	"sync"
 
-	"roomillo/sdk/types"
+	"github.com/kennyzhong/roomillo-sdk/types"
 )
 
 // StatStore 持久化接口（接口归使用方）。实现必须并发安全。

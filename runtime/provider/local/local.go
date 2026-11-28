@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"sync"
 
-	"roomillo/sdk/types"
+	"github.com/kennyzhong/roomillo-sdk/types"
 )
 
 type Local struct {

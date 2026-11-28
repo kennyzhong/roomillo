@@ -6,7 +6,7 @@ package backend
 import (
 	"errors"
 
-	"roomillo/sdk/types"
+	"github.com/kennyzhong/roomillo-sdk/types"
 )
 
 // Plugin 是模板数据插件：只懂"回声"这一条数据规则。

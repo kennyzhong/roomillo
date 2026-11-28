@@ -6,7 +6,7 @@ import (
 	"errors"
 	"sync"
 
-	"roomillo/sdk/types"
+	"github.com/kennyzhong/roomillo-sdk/types"
 )
 
 var ErrEmptyText = errors.New("feed: empty text")

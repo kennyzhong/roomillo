@@ -16,7 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"roomillo/sdk/types"
+	"github.com/kennyzhong/roomillo-sdk/types"
 
 	"github.com/coder/websocket"
 )

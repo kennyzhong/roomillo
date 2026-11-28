@@ -45,7 +45,7 @@ plugins.lock（或 -plugins 参数）
 
 ```
 <插件仓>/
-├── go.mod                        # module roomillo/plugin/<name>；独立仓需 replace roomillo/sdk => ../../roomillo-sdk
+├── go.mod                        # module roomillo/plugin/<name>；require github.com/kennyzhong/roomillo-sdk（开发期 go.work replace 指本地）
 ├── proto/<name>.proto            # 插件自有消息（proto 归插件，宿主零感知）；Op/Resp 用 oneof 分发
 ├── <name>/
 │   ├── core.go                   # 数据逻辑唯一实现 + Core 接口 + 进程内 Plugin 包装

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"roomillo/sdk/types"
+	"github.com/kennyzhong/roomillo-sdk/types"
 )
 
 var (

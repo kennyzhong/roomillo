@@ -9,7 +9,7 @@ require (
 	github.com/hashicorp/go-hclog v1.6.3
 	github.com/hashicorp/go-plugin v1.8.0
 	golang.org/x/sys v0.47.0
-	roomillo/sdk v0.0.0
+	github.com/kennyzhong/roomillo-sdk v0.0.0-20261126103909-e739a53ee428
 )
 
 require (
@@ -30,5 +30,3 @@ require (
 	google.golang.org/grpc v1.84.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
-
-replace roomillo/sdk => ../../roomillo-sdk

@@ -4,8 +4,8 @@ package sheets
 
 import (
 	sheetsplugin "roomillo/examples/sheets/sheets"
-	"roomillo/sdk/dynamic"
-	"roomillo/sdk/spi"
+	"github.com/kennyzhong/roomillo-sdk/dynamic"
+	"github.com/kennyzhong/roomillo-sdk/spi"
 )
 
 // init 自注册：Envelope JSON 透传进子进程 Handler。

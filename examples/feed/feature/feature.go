@@ -10,8 +10,8 @@ import (
 	"time"
 
 	feedplugin "roomillo/examples/feed/feed"
-	"roomillo/sdk/spi"
-	"roomillo/sdk/types"
+	"github.com/kennyzhong/roomillo-sdk/spi"
+	"github.com/kennyzhong/roomillo-sdk/types"
 )
 
 const FeatureName = "feed"

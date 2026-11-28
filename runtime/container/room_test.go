@@ -11,7 +11,7 @@ import (
 
 	"roomillo/runtime/container"
 	"roomillo/runtime/provider/local"
-	"roomillo/sdk/types"
+	"github.com/kennyzhong/roomillo-sdk/types"
 )
 
 // ---- 内联桩：ydoc 最小契约 ----
